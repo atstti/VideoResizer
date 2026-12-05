@@ -5,11 +5,18 @@ from pathlib import Path
 root = Path(SPECPATH)
 mac = sys.platform == "darwin"
 icon = str(root / "assets" / "VideoResizer.png")
+tools = root / "bin"
+suffix = ".exe" if sys.platform == "win32" else ""
+ffmpeg_tools = [(str(tools / (name + suffix)), "bin") for name in ("ffmpeg", "ffprobe")]
+if not all(Path(path).is_file() for path, _ in ffmpeg_tools):
+    ffmpeg_tools = []
+notices = tools / "FFmpeg-Licenses"
+ffmpeg_notices = [(str(notices), "FFmpeg-Licenses")] if ffmpeg_tools and notices.is_dir() else []
 analysis = Analysis(
     [str(root / "videoresizer" / "__main__.py")],
     pathex=[str(root)],
-    binaries=[],
-    datas=[(str(root / "THIRD_PARTY.md"), "."), (str(root / "licenses"), "licenses")],
+    binaries=ffmpeg_tools,
+    datas=[(str(root / "THIRD_PARTY.md"), "."), (str(root / "licenses"), "licenses"), *ffmpeg_notices],
     hiddenimports=[],
     excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtPdf"],
     noarchive=False,

@@ -78,7 +78,7 @@ class Window(QMainWindow):
         self.playback.frame.connect(self.on_frame)
         self.playback.position.connect(self.on_position)
         self.playback.state.connect(self.on_play_state)
-        self.playback.error.connect(lambda key: self.status.setText(self.t(key)))
+        self.playback.error.connect(lambda details: self.show_import_error("preview_error", details))
         self.runner.started.connect(self.on_export_start)
         self.runner.progress.connect(self.on_export_progress)
         self.runner.completed.connect(self.on_export_done)
@@ -503,18 +503,25 @@ class Window(QMainWindow):
 
     def add_files(self, paths):
         if not self.tools:
-            self.status.setText(self.t("tools_missing"))
+            self.show_import_error("tools_missing")
             return
-        incoming = [Path(path).resolve() for path in paths]
-        candidates = [path for path in dict.fromkeys(incoming)
-                      if path.suffix[1:].lower() in VIDEO_EXTENSIONS and path.is_file()]
+        candidates, rejected = [], []
+        for value in dict.fromkeys(paths):
+            try:
+                path = Path(value).resolve()
+                if path.suffix[1:].lower() not in VIDEO_EXTENSIONS or not path.is_file():
+                    rejected.append((path.name, "unsupported"))
+                elif path not in candidates:
+                    candidates.append(path)
+            except (OSError, RuntimeError, ValueError) as error:
+                rejected.append((Path(value).name, str(error)))
         if not candidates:
-            self.status.setText(self.t("unsupported"))
+            self.show_import_error("unsupported", "\n".join(f"{name}: {self.t(reason)}" for name, reason in rejected))
             return
         self.status.setText(self.t("reading"))
 
         def work():
-            found, errors = [], []
+            found, errors = [], rejected.copy()
             for path in candidates:
                 try:
                     found.append(probe(self.tools, path))
@@ -539,12 +546,20 @@ class Window(QMainWindow):
             self.toggle_queue()
         if errors:
             message = "\n".join(f"{name}: {self.t(error)}" for name, error in errors)
-            self.status.setText(self.t("read_failed"))
-            self.status.setToolTip(message)
-            QMessageBox.warning(self, self.t("read_failed"), message)
+            self.show_import_error("read_failed", message)
         elif self.media:
             self.status.setText(self.t("hdr_block") if self.media.hdr else self.t("idle"))
             self.status.setToolTip(str(self.media.path))
+
+    def show_import_error(self, key, details=""):
+        message = self.t(key)
+        self.status.setText(message)
+        self.status.setToolTip(details or message)
+        dialog = QMessageBox(QMessageBox.Icon.Warning, "VideoResizer", message, QMessageBox.StandardButton.Ok, self)
+        if details:
+            dialog.setDetailedText(details)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
 
     def refresh_queue(self):
         self.queue.blockSignals(True)

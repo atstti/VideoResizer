@@ -20,6 +20,12 @@ Qt Multimediaのプレビュー再生用に、Qt for Python 6.12.1のホイー�
 
 上記コンポーネントの改変版は、互換性のあるPython、PySide6、FFmpeg共有ライブラリを用意し、このリポジトリのソースからアプリを起動または再パッケージして使用できます。配布物のQt Multimedia用共有ライブラリと、ユーザーがインストールする書き出し用の `ffmpeg` および `ffprobe` は別のコンポーネントです。
 
+## 動画変換用のFFmpegとFFprobe
+
+配布版には、`scripts/build-ffmpeg.sh` でビルドした **FFmpeg 9.0.2** と **FFprobe 9.0.2** が含まれます。独立した実行ファイルとして配置し、VideoResizerから別プロセスで起動します。libx264とlibx265を含むこのビルドは **GPL-2.0以降**です。配布物中の `FFmpeg-Licenses` にFFmpegと各依存コンポーネントのライセンスを収録しています。
+
+同じGitHub Actions実行の成果物 **VideoResizer-FFmpeg-sources.tar.gz** に、実行ファイルに対応するソース、ビルドスクリプト、取得先とハッシュの一覧を収録しています。元のファイルは [ソースの一覧](scripts/ffmpeg-sources.txt) の取得先からも入手できます。Windowsで使うAMFヘッダーは [AMF v1.5.3](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0) のものです。
+
 ## その他
 
 - [Pillowのライセンス](https://github.com/python-pillow/Pillow/blob/main/LICENSE)

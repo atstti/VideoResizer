@@ -40,7 +40,7 @@ class Tools:
         if override := os.environ.get("VIDEORESIZER_FFMPEG_DIR"):
             roots.append(Path(override).expanduser())
         if getattr(sys, "frozen", False):
-            roots.extend((app / "bin", app, app.parent / "Resources" / "bin", Path(sys._MEIPASS) / "bin"))
+            roots.extend((app / "bin", app, Path(sys._MEIPASS) / "bin", app.parent / "Resources" / "bin"))
         roots.extend((Path(__file__).resolve().parents[1] / "bin",
                       Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
         ext = ".exe" if sys.platform == "win32" else ""

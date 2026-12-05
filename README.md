@@ -4,20 +4,20 @@ VideoResizer は、任意のキャンバスに動画を配置し、SNS投稿用�
 
 ## インストール
 
-対象は **macOS Apple Silicon** と **Windows x64** です。両環境で **FFmpeg 7.0以降**の `ffmpeg` と `ffprobe` を用意してください。`libx264`、`libx265`、`prores_ks` を含むビルドを使うと、すべてのソフトウェアコーデックを選択できます。
+対象は **macOS Apple Silicon** と **Windows x64** です。配布版には書き出し用のFFmpegとFFprobeを同梱しています。
 
-| 環境 | FFmpeg のセットアップ | ビルド済みアプリの起動 |
-| --- | --- | --- |
-| macOS arm64 | Homebrew で `brew install ffmpeg`。アプリは `/opt/homebrew/bin` からも検索します。 | DMG を開いて `VideoResizer.app` をアプリケーションフォルダへコピー、または ZIP を展開して `VideoResizer.app` を開きます。 |
-| Windows x64 | [FFmpeg公式ダウンロードページ](https://ffmpeg.org/download.html#build-windows)で案内されているWindowsビルドを展開し、両方のEXEがあるディレクトリを `PATH` に加えます。 | ZIPをすべて展開して `VideoResizer.exe` を起動します。同じフォルダの `_internal` は同梱の実行時ライブラリです。 |
+| 環境 | 起動方法 |
+| --- | --- |
+| macOS arm64 | DMGを開き、ウィンドウ内の `VideoResizer.app` を同じウィンドウの `Applications` リンクへドラッグします。その後、アプリケーションフォルダの `VideoResizer.app` を開きます。ZIP版は一度展開して `VideoResizer.app` を開きます。 |
+| Windows x64 | ZIPを右クリックして「すべて展開」を選び、`VideoResizer` フォルダ内の `VideoResizer.exe` を起動します。同じフォルダの `_internal` にはアプリが使うファイルが入っています。 |
 
-ビルドは [GitHub Actions](https://github.com/atstti/VideoResizer/actions) の成功した実行から取得できます。Windowsのポータブル版は `VideoResizer.exe` の隣にある `bin` に `ffmpeg.exe` と `ffprobe.exe` を置く方法にも対応します。macOSでは `VIDEORESIZER_FFMPEG_DIR` 環境変数で両方の実行ファイルがあるディレクトリを指定できます。ソース実行時はプロジェクトの `bin`、または `PATH` も使用できます。
+[GitHub Actions](https://github.com/atstti/VideoResizer/actions) の成功したビルドから、OSに合うファイルを取得できます。独自のFFmpegを使う場合は、`VIDEORESIZER_FFMPEG_DIR` に `ffmpeg` と `ffprobe` があるディレクトリを指定できます。
 
 CIの配布物は開発者署名・公証なしで生成されます。macOSではGatekeeper、WindowsではMicrosoft Defender SmartScreenの警告が表示されることがあります。入手元を確認したうえで、macOSなら「システム設定 → プライバシーとセキュリティ」の「このまま開く」、WindowsならSmartScreenの「詳細情報 → 実行」を使えます。組織の管理ポリシーによってはこの操作が制限されます。
 
 ### ソースから起動
 
-Python 3.12を使います。
+Python 3.12とFFmpeg 7.0以降を使います。FFmpegとFFprobeを `PATH` に追加するか、プロジェクトの `bin` に置いてください。macOSでは `brew install ffmpeg` でも用意できます。
 
 macOS
 
@@ -73,6 +73,4 @@ python -m PyInstaller --noconfirm VideoResizer.spec
 | macOS Apple Silicon | `dist/VideoResizer.app`。CIではDMGとアプリのZIPも作成します。 |
 | Windows x64 | `dist/VideoResizer/VideoResizer.exe` と実行時ライブラリ。CIではフォルダ全体をポータブルZIPにします。 |
 
-`.github/workflows/build.yml` がそれぞれのネイティブランナーでテスト、パッケージ化、起動チェックを実行します。FFmpegとFFprobeの外部実行ファイルは配布物に含まれません。再配布用に独自のFFmpegビルドを追加する場合は、使用するビルドのライセンス、ビルド設定、依存ライブラリを確認し、ライセンス文書と対応ソースの提供方法を用意してください。[FFmpegのライセンス情報](https://ffmpeg.org/legal.html)
-
-Qt Multimediaがプレビュー再生に使うFFmpeg共有ライブラリのライセンス、対応ソース、ビルド設定の詳細は [THIRD_PARTY.md](THIRD_PARTY.md) を参照してください。
+配布版の作成手順は `.github/workflows/build.yml` にあります。スクリプト `scripts/build-ffmpeg.sh` は、指定されたソースから `bin` にFFmpegとFFprobeをビルドします。GitHub Actionsは各OSでパッケージから起動し、ドラッグ＆ドロップ、ファイル選択、MP4書き出しを検証します。対応ソースとライセンスは [THIRD_PARTY.md](THIRD_PARTY.md) を参照してください。

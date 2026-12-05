@@ -4,6 +4,7 @@ from __future__ import annotations
 from math import ceil
 from queue import Empty, Full, Queue
 import subprocess
+from tempfile import TemporaryFile
 from threading import Event, Lock, Thread
 from time import monotonic
 
@@ -44,8 +45,9 @@ class Decoder:
 
     def read(self, command: list[str]) -> None:
         try:
-            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  **process_options()) as process:
+            with TemporaryFile() as log, subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=log, **process_options()
+            ) as process:
                 with self.lock:
                     self.process = process
                     if self.stop.is_set() and process.poll() is None:
@@ -62,9 +64,10 @@ class Decoder:
                         except Full:
                             continue
                 if process.wait() and not self.stop.is_set():
-                    self.error = "preview_error"
-        except OSError:
-            self.error = "preview_error"
+                    log.seek(max(0, log.tell() - 4096))
+                    self.error = log.read().decode("utf-8", errors="replace").strip() or "FFmpeg"
+        except OSError as error:
+            self.error = str(error)
         finally:
             self.done.set()
 
