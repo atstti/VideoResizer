@@ -35,11 +35,16 @@ while read -r archive sha url; do
             "$url" -o "$archives/$archive.part"
         mv "$archives/$archive.part" "$archives/$archive"
     fi
-    if command -v sha256sum >/dev/null; then
-        (cd "$archives" && printf '%s  %s\n' "$sha" "$archive" | sha256sum -c)
+    if [[ "$platform" == Darwin ]]; then
+        digest="$(shasum -a 256 "$archives/$archive")"
     else
-        (cd "$archives" && printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c)
+        digest="$(sha256sum "$archives/$archive")"
     fi
+    if [[ "${digest%% *}" != "$sha" ]]; then
+        printf 'Invalid SHA-256 for %s\n' "$archive" >&2
+        exit 1
+    fi
+    printf 'Verified %s\n' "$archive"
 done < "$project/scripts/ffmpeg-sources.txt"
 
 unpack ffmpeg-9.0.2.tar.xz ffmpeg
@@ -47,9 +52,9 @@ unpack x264.tar.gz x264
 unpack x265.tar.gz x265
 unpack zlib.tar.gz zlib
 
-x264_flags=()
-ffmpeg_flags=()
-x265_flags=()
+x264_flags=(--enable-static --disable-cli --disable-opencl)
+ffmpeg_flags=(--disable-autodetect --disable-doc)
+x265_flags=(-DENABLE_SHARED=OFF -DENABLE_CLI=OFF)
 if [[ "$(uname -m)" == x86_64 ]] && ! command -v nasm >/dev/null; then
     x264_flags+=(--disable-asm)
     ffmpeg_flags+=(--disable-x86asm)
@@ -75,11 +80,11 @@ cmake_install() {
 cmake_install zlib "$work/zlib" -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF -DZLIB_BUILD_EXAMPLES=OFF
 (
     cd "$work/x264"
-    ./configure --prefix="$prefix" --enable-static --disable-cli --disable-opencl "${x264_flags[@]}"
+    ./configure --prefix="$prefix" "${x264_flags[@]}"
     make -j"$jobs"
     make install
 )
-cmake_install x265 "$work/x265/source" -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
+cmake_install x265 "$work/x265/source" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "${x265_flags[@]}"
 
 if $windows; then
@@ -107,8 +112,8 @@ fi
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 (
     cd "$work/ffmpeg"
-    ./configure --prefix="$prefix" --enable-static --disable-shared --disable-autodetect \
-        --disable-network --disable-ffplay --disable-debug --disable-doc --enable-gpl --enable-zlib \
+    ./configure --prefix="$prefix" --enable-static --disable-shared \
+        --disable-network --disable-ffplay --disable-debug --enable-gpl --enable-zlib \
         --enable-libx264 --enable-libx265 --pkg-config-flags=--static \
         "--extra-cflags=-I$prefix/include" "--extra-libs=-L$prefix/lib" "${ffmpeg_flags[@]}"
     make -j"$jobs" ffmpeg"$ext" ffprobe"$ext"
@@ -128,5 +133,5 @@ if $windows; then
     tar -czf "$project/VideoResizer-FFmpeg-sources.tar.gz" \
         -C "$archives" ffmpeg-9.0.2.tar.xz x264.tar.gz x265.tar.gz zlib.tar.gz \
         nv-codec-headers.tar.gz libvpl.tar.gz amf-headers.tar.gz \
-        -C "$project/scripts" build-ffmpeg.sh ffmpeg-sources.txt
+        -C "$project" scripts/build-ffmpeg.sh scripts/ffmpeg-sources.txt
 fi
