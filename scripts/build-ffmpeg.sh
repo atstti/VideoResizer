@@ -82,26 +82,32 @@ cmake_install() {
     cmake --install "$work/build-$name"
 }
 
-cmake_install zlib "$work/zlib" -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF -DZLIB_BUILD_EXAMPLES=OFF
-if $windows; then
-    # zlib 1.3.2 adds an "s" suffix on Windows, but its pkg-config file still links -lz.
-    mv "$prefix/lib/libzs.a" "$prefix/lib/libz.a"
+if [[ ! -f "$prefix/.dependencies-built" ]]; then
+    cmake_install zlib "$work/zlib" -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF -DZLIB_BUILD_EXAMPLES=OFF
+    if $windows; then
+        # zlib 1.3.2 adds an "s" suffix on Windows, but its pkg-config file still links -lz.
+        mv "$prefix/lib/libzs.a" "$prefix/lib/libz.a"
+    fi
+    (
+        cd "$work/x264"
+        ./configure --prefix="$prefix" "${x264_flags[@]}"
+        make -j"$jobs"
+        make install
+    )
+    cmake_install x265 "$work/x265/source" \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "${x265_flags[@]}"
 fi
-(
-    cd "$work/x264"
-    ./configure --prefix="$prefix" "${x264_flags[@]}"
-    make -j"$jobs"
-    make install
-)
-cmake_install x265 "$work/x265/source" \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "${x265_flags[@]}"
 
 if $windows; then
     unpack nv-codec-headers.tar.gz nv-codec-headers
     unpack libvpl.tar.gz libvpl
     patch -d "$work/libvpl" -p1 --batch --forward < "$project/scripts/libvpl-ucrt.patch"
     make -C "$work/nv-codec-headers" install PREFIX="$prefix"
-    cmake_install libvpl "$work/libvpl" -DBUILD_SHARED_LIBS=OFF -DINSTALL_EXAMPLES=OFF -DCXX_LIB=-lstdc++
+    if [[ ! -f "$prefix/.dependencies-built" ]]; then
+        cmake_install libvpl "$work/libvpl" -DBUILD_SHARED_LIBS=OFF -DINSTALL_EXAMPLES=OFF -DCXX_LIB=-lstdc++
+    fi
+    # CMake's implicit link flags can contain options that x265 prefixes with an extra -l.
+    sed -i 's/^Libs\.private:.*/Libs.private: -lstdc++ -lwinpthread/' "$prefix/lib/pkgconfig/x265.pc"
     if [[ ! -f "$archives/amf-headers.tar.gz" ]]; then
         amf_commit=57ee0cfb0e1a08d9041f77435653794c1b012be0
         git clone --depth 1 --filter=blob:none --sparse --branch v1.5.3 \
@@ -119,13 +125,17 @@ if $windows; then
     cp "$work/libvpl/LICENSE" "$licenses/oneVPL-MIT.txt"
 fi
 
+touch "$prefix/.dependencies-built"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 (
     cd "$work/ffmpeg"
-    ./configure --prefix="$prefix" --enable-static --disable-shared \
+    if ! ./configure --prefix="$prefix" --enable-static --disable-shared \
         --disable-network --disable-ffplay --disable-debug --enable-gpl --enable-zlib \
         --enable-libx264 --enable-libx265 --pkg-config-flags=--static \
-        "--extra-cflags=-I$prefix/include" "--extra-libs=-L$prefix/lib" "${ffmpeg_flags[@]}"
+        "--extra-cflags=-I$prefix/include" "--extra-libs=-L$prefix/lib" "${ffmpeg_flags[@]}"; then
+        tail -120 ffbuild/config.log
+        exit 1
+    fi
     make -j"$jobs" ffmpeg"$ext" ffprobe"$ext"
     cp "ffmpeg$ext" "ffprobe$ext" "$project/bin/"
 )

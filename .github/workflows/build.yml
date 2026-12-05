@@ -36,7 +36,6 @@ jobs:
             bin
             VideoResizer-FFmpeg-sources.tar.gz
           key: ffmpeg-windows-x64-${{ hashFiles('scripts/build-ffmpeg.sh', 'scripts/ffmpeg-sources.txt', 'scripts/libvpl-ucrt.patch') }}
-          save-always: true
       - uses: msys2/setup-msys2@v2
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         with:
@@ -45,10 +44,25 @@ jobs:
             git make curl diffutils patch
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf
+      - uses: actions/cache/restore@v5
+        id: windows-codecs
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        with:
+          path: |
+            build/ffmpeg/install
+            build/ffmpeg/downloads
+          key: codecs-ucrt64-v1-${{ hashFiles('scripts/ffmpeg-sources.txt', 'scripts/libvpl-ucrt.patch') }}
       - name: Build the bundled FFmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: bash scripts/build-ffmpeg.sh
+      - uses: actions/cache/save@v5
+        if: always() && steps.windows-codecs.outputs.cache-hit != 'true' && hashFiles('build/ffmpeg/install/.dependencies-built') != ''
+        with:
+          path: |
+            build/ffmpeg/install
+            build/ffmpeg/downloads
+          key: ${{ steps.windows-codecs.outputs.cache-primary-key }}
       - name: Install Python dependencies
         run: python -m pip install -r requirements-build.txt
       - name: Run integration tests with the bundled FFmpeg
@@ -105,7 +119,6 @@ jobs:
         with:
           path: bin
           key: ffmpeg-macos-arm64-${{ hashFiles('scripts/build-ffmpeg.sh', 'scripts/ffmpeg-sources.txt') }}
-          save-always: true
       - name: Build the bundled FFmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: |
