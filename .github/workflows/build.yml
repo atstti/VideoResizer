@@ -36,8 +36,41 @@ jobs:
             bin
             VideoResizer-FFmpeg-sources.tar.gz
           key: ffmpeg-windows-x64-${{ hashFiles('scripts/build-ffmpeg.sh', 'scripts/ffmpeg-sources.txt', 'scripts/libvpl-ucrt.patch') }}
+      - name: Restore the unchanged Windows FFmpeg from v0.2.0
+        id: released-ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true' && github.repository == 'atstti/VideoResizer'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $inputs = git rev-parse HEAD:scripts/build-ffmpeg.sh HEAD:scripts/ffmpeg-sources.txt HEAD:scripts/libvpl-ucrt.patch
+          if (($inputs -join ' ') -ne '9710362a530b26ca1ed97aaeba0a22752b039bb2 5069563ad1dc28fcd7a0517b593029141d840158 8218f245f359384542ec0c24fe63e1d4e451fd7f') {
+            return
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'verified-ffmpeg'
+          $archive = Join-Path $stage 'VideoResizer-Windows-x64.zip'
+          $source = Join-Path $stage 'VideoResizer-FFmpeg-sources.tar.gz'
+          try {
+            gh release download v0.2.0 --repo $env:GITHUB_REPOSITORY --dir $stage `
+              --pattern 'VideoResizer-Windows-x64.zip' --pattern 'VideoResizer-FFmpeg-sources.tar.gz'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not download the verified release.' }
+            if ((Get-FileHash $archive).Hash -ne '894c9e5ab21125662db66f218231c31ea3131571346050b394391ed6e73db77f' -or
+                (Get-FileHash $source).Hash -ne '9a3a149e98de3741931d7b5e3d5fcb27e236201ea8c295efef9017b7bc73c172') {
+              throw 'The released archives did not match the verified digests.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $stage
+            $internal = Join-Path $stage 'VideoResizer/_internal'
+            New-Item -ItemType Directory -Path bin -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $internal 'bin/ffmpeg.exe'), (Join-Path $internal 'bin/ffprobe.exe') -Destination bin -Force
+            Copy-Item -LiteralPath (Join-Path $internal 'FFmpeg-Licenses') -Destination bin -Recurse -Force
+            Copy-Item -LiteralPath $source -Destination .
+            'restored=true' >> $env:GITHUB_OUTPUT
+          } catch {
+            Write-Warning $_
+            exit 0
+          }
       - uses: msys2/setup-msys2@v2
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        if: steps.ffmpeg.outputs.cache-hit != 'true' && steps.released-ffmpeg.outputs.restored != 'true'
         with:
           msystem: UCRT64
           install: >-
@@ -46,14 +79,14 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf
       - uses: actions/cache/restore@v5
         id: windows-codecs
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        if: steps.ffmpeg.outputs.cache-hit != 'true' && steps.released-ffmpeg.outputs.restored != 'true'
         with:
           path: |
             build/ffmpeg/install
             build/ffmpeg/downloads
           key: codecs-ucrt64-v1-${{ hashFiles('scripts/ffmpeg-sources.txt', 'scripts/libvpl-ucrt.patch') }}
       - name: Build the bundled FFmpeg
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        if: steps.ffmpeg.outputs.cache-hit != 'true' && steps.released-ffmpeg.outputs.restored != 'true'
         shell: msys2 {0}
         run: bash scripts/build-ffmpeg.sh
       - uses: actions/cache/save@v5

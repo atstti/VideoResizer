@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from subprocess import PIPE, CompletedProcess, run
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic
 from types import SimpleNamespace
 import unittest
@@ -24,6 +25,7 @@ from videoresizer import ffmpeg, inspector, prefs
 from videoresizer.ffmpeg import Output, Tools, choose_encoder, detect_encoders, export_command, hw_choices, output_stem, probe
 from videoresizer.jobs import ExportRunner
 from videoresizer.model import Rect, Settings, native_size, placement
+from videoresizer.super_resolution import enhanced_size, run_export
 from videoresizer.theme import apply_theme
 from videoresizer.window import Window
 
@@ -186,6 +188,13 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(finished[0][0], "cancelled")
         self.assertFalse((self.root / "cancelled_ai.mp4").exists())
         self.assertFalse(list(self.root.glob(".videoresizer-*")))
+
+        size = enhanced_size(media, settings)
+        command = export_command(TOOLS, media, replace(settings, background="black"), "invalid_encoder",
+                                 self.root / "ai_encoder_error.mp4", ai_size=size)
+        code, diagnostic = run_export(TOOLS, media, command, size, Event(), lambda _: None)
+        self.assertNotEqual(code, 0)
+        self.assertIn("invalid_encoder", diagnostic)
 
     def test_gradient_image_and_blur(self):
         settings = replace(self.s, color_a="#243852", color_b="#407fc2", background="gradient")

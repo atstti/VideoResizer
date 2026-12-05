@@ -122,12 +122,14 @@ def run_export(tools: Tools, media: Media, command: list[str], size: tuple[int, 
 
             watcher = Thread(target=watch, daemon=True)
             watcher.start()
+            transfer_error = None
             try:
                 enhance_stream(reader.stdout, writer.stdin, model, size, cancelled, on_frame)
-            except BrokenPipeError:
+            except (BrokenPipeError, av.FFmpegError) as error:
                 if cancelled.is_set():
                     return 1, ""
-                # FFmpeg closes its input pipe on an encoder error. Preserve its diagnostics.
+                # PyAV can wrap a closed encoder pipe in an FFmpegError.
+                transfer_error = error
             finally:
                 with suppress(BrokenPipeError):
                     writer.stdin.close()
@@ -137,6 +139,8 @@ def run_export(tools: Tools, media: Media, command: list[str], size: tuple[int, 
             for log in (decoding_log, encoding_log):
                 log.seek(max(0, log.tell() - 24000))
                 messages.append(log.read().decode("utf-8", errors="replace").strip())
+            if transfer_error and not returncode:
+                raise RuntimeError(messages[0] or str(transfer_error)) from transfer_error
             if decoder_exit and not returncode:
                 raise RuntimeError(messages[0] or "FFmpeg could not decode the complete source video.")
             return returncode, "\n".join(filter(None, messages))
