@@ -65,6 +65,7 @@ if [[ "$(uname -m)" == x86_64 ]] && ! command -v nasm >/dev/null; then
 fi
 if $windows; then
     x264_flags+=(--host=x86_64-w64-mingw32)
+    x265_flags+=(-DCMAKE_EXE_LINKER_FLAGS=-static)
     ffmpeg_flags+=(--extra-ldflags=-static --enable-amf --enable-ffnvcodec --enable-libvpl)
 elif [[ "$platform" == Darwin ]]; then
     export MACOSX_DEPLOYMENT_TARGET=13.0
@@ -95,7 +96,7 @@ if $windows; then
     unpack libvpl.tar.gz libvpl
     patch -d "$work/libvpl" -p1 --batch --forward < "$project/scripts/libvpl-ucrt.patch"
     make -C "$work/nv-codec-headers" install PREFIX="$prefix"
-    cmake_install libvpl "$work/libvpl" -DBUILD_SHARED_LIBS=OFF -DINSTALL_EXAMPLES=OFF
+    cmake_install libvpl "$work/libvpl" -DBUILD_SHARED_LIBS=OFF -DINSTALL_EXAMPLES=OFF -DCXX_LIB=-lstdc++
     if [[ ! -f "$archives/amf-headers.tar.gz" ]]; then
         amf_commit=57ee0cfb0e1a08d9041f77435653794c1b012be0
         git clone --depth 1 --filter=blob:none --sparse --branch v1.5.3 \
