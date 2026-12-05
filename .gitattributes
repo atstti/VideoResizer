@@ -1,0 +1,2 @@
+*.sh text eol=lf
+/scripts/ffmpeg-sources.txt text eol=lf

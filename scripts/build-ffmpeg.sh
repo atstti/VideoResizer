@@ -13,9 +13,11 @@ mkdir -p "$archives" "$prefix" "$licenses"
 
 platform="$(uname -s)"
 windows=false
+downloader=curl
 ext=
 if [[ "$platform" == MINGW* || "$platform" == MSYS* || "$platform" == UCRT* ]]; then
     windows=true
+    downloader=/usr/bin/curl
     ext=.exe
 fi
 
@@ -31,8 +33,9 @@ while read -r archive sha url; do
         continue
     fi
     if [[ ! -f "$archives/$archive" ]]; then
-        curl --fail --location --silent --show-error --retry 3 --connect-timeout 20 \
-            "$url" -o "$archives/$archive.part"
+        printf 'Downloading %s\n' "$archive"
+        "$downloader" --fail --location --silent --show-error --retry 3 --connect-timeout 20 \
+            "${url%$'\r'}" -o "$archives/$archive.part"
         mv "$archives/$archive.part" "$archives/$archive"
     fi
     if [[ "$platform" == Darwin ]]; then
