@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBo
 from .ffmpeg import EncoderReport, encoder_label, hw_choices
 from .i18n import CODEC_LABELS
 from .model import (BACKGROUNDS, CODECS, COPY_AUDIO, FPS, MODES, PROFILES, RATIOS, RESOLUTIONS, Media,
-                    Settings, native_size, placement, ratio_text, round_px, upscale_amount)
+                    UPSCALE_MODES, Settings, ai_eligible, native_size, placement, ratio_text, round_px, upscale_amount)
 from .widgets import button, column, frame, label, set_choices, spin, tool
 
 
@@ -176,7 +176,7 @@ class Inspector(QWidget):
         self.row(form, "", self.pair(self.text("width", "dim"), self.number("width", 2, 8192, " px", self.set_width),
                                      self.text("height", "dim"), self.number("height", 2, 8192, " px", self.set_height)))
         self.row(form, "", self.check("lock_canvas", "lock_ratio"))
-        self.row(form, "", self.check("upscale", "upscale"))
+        self.combo(form, "upscale", [(value, f"upscale_{value}") for value in UPSCALE_MODES], caption="upscale")
         self.upscale_status = label("", "dim")
         self.upscale_status.setWordWrap(True)
         self.row(form, "", self.upscale_status)
@@ -332,10 +332,13 @@ class Inspector(QWidget):
         self.image_name.setVisible(s.background == "image")
         self.controls["upscale"].setToolTip(self.t("upscale_hint"))
         upscale_status = ""
-        if s.upscale and media:
+        if s.upscale != "off" and media:
             rect = placement(media, s)
             if rect.clip(s.width, s.height) and upscale_amount(media, s, rect):
-                upscale_status = self.t("upscale_active").format(width=rect.w, height=rect.h)
+                if s.upscale == "ai":
+                    upscale_status = self.t("upscale_ai_export" if ai_eligible(media) else "upscale_ai_limit")
+                else:
+                    upscale_status = self.t("upscale_active").format(width=rect.w, height=rect.h)
             else:
                 upscale_status = self.t("upscale_idle")
         self.upscale_status.setText(upscale_status)

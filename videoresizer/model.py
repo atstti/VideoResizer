@@ -18,6 +18,7 @@ FPS = {"source": "", "23.976": "24000/1001", "24": "24", "25": "25",
 CODECS = ("h264", "hevc", "proxy", "lt", "prores", "hq")
 PROFILES = {"proxy": 0, "lt": 1, "prores": 2, "hq": 3}
 MODES = ("fit", "fill", "stretch", "original", "manual")
+UPSCALE_MODES = ("off", "enhanced", "ai")
 BACKGROUNDS = ("black", "white", "gray", "color", "gradient", "image", "blur")
 COPY_AUDIO = {
     "mp4": {"aac", "mp3", "ac3", "eac3", "alac"},
@@ -119,7 +120,7 @@ class Settings:
     zoom_x: int = 100
     zoom_y: int = 100
     lock_scale: bool = True
-    upscale: bool = False
+    upscale: str = "off"
     x: int = 0
     y: int = 0
     rotation: int = 0
@@ -149,6 +150,8 @@ class Settings:
     def load(cls, data: object) -> Settings:
         if not isinstance(data, dict):
             return cls()
+        if type(data.get("upscale")) is bool:
+            data = {**data, "upscale": "enhanced" if data["upscale"] else "off"}
         default = cls()
         values = {}
         for field in fields(cls):
@@ -157,7 +160,7 @@ class Settings:
             if type(value) is type(original) or (type(original) is float and type(value) is int):
                 values[field.name] = value
         choices = {
-            "ratio": RATIOS, "mode": MODES, "manual_base": MODES[:-1],
+            "ratio": RATIOS, "mode": MODES, "manual_base": MODES[:-1], "upscale": UPSCALE_MODES,
             "background": BACKGROUNDS, "container": ("mp4", "mov"), "codec": CODECS,
             "fps": (*FPS, "custom"), "quality": ("max", "high", "standard", "light", "custom"),
             "rate_mode": ("crf", "bitrate"), "audio": ("keep", "copy", "aac", "pcm", "mute"),
@@ -243,13 +246,24 @@ def placement(media: Media, settings: Settings, *, backdrop: bool = False) -> Re
 
 def upscale_amount(media: Media, settings: Settings, rect: Rect) -> float:
     """Use the placed video size after rotation and pixel-aspect correction."""
-    if not settings.upscale or min(rect.w, rect.h) < 3:
+    if settings.upscale == "off" or min(rect.w, rect.h) < 3:
         return 0.0
     width, height = rotated_size(*native_size(media), settings.rotation)
     if min(width, height) < 8:
         return 0.0
     factor = max(rect.w / width, rect.h / height)
     return min(1.0, max(0.0, (factor - 1.0) / 1.5))
+
+
+def ai_eligible(media: Media) -> bool:
+    return media.width * media.height <= 1280 * 720 and max(media.width, media.height) <= 1920
+
+
+def use_ai_upscale(media: Media, settings: Settings) -> bool:
+    if settings.upscale != "ai":
+        return False
+    rect = placement(media, settings)
+    return bool(rect.clip(settings.width, settings.height) and upscale_amount(media, settings, rect))
 
 
 def validate(settings: Settings, media: Media) -> None:

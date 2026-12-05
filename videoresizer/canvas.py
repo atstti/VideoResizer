@@ -145,7 +145,7 @@ class Canvas(QWidget):
         sx, sy = stage.width() / s.width, stage.height() / s.height
         bounds = QRectF(stage.x() + rect.x * sx, stage.y() + rect.y * sy, rect.w * sx, rect.h * sy)
         if stage.intersects(bounds):
-            amount = upscale_amount(self.media, s, rect)
+            amount = upscale_amount(self.media, s, rect) if s.upscale == "enhanced" else 0.0
             foreground = self.enhanced_foreground(bounds, amount) if amount else self.prepared
             p.save()
             p.setClipRect(stage)

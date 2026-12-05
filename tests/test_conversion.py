@@ -99,6 +99,12 @@ class ConversionTests(unittest.TestCase):
         for value, target in zip(image.getpixel(position), expected, strict=True):
             self.assertAlmostEqual(value, target, delta=delta)
 
+    def frame_times(self, path):
+        result = run([TOOLS.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
+                      "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(path)],
+                     check=True, stdout=PIPE)
+        return [float(frame["best_effort_timestamp_time"]) for frame in json.loads(result.stdout)["frames"]]
+
     def test_fit_fill_and_vertical_to_horizontal(self):
         fit = self.convert("fit")
         self.assertEqual(placement(self.media, self.s), Rect(0, 33, 54, 30))
@@ -127,8 +133,8 @@ class ConversionTests(unittest.TestCase):
             self.assertion_pixel(self.image(shifted), (27, 48), color)
 
     def test_enhanced_upscaling(self):
-        settings = replace(self.s, width=384, height=216, upscale=True)
-        regular = self.convert("regular_upscale", replace(settings, upscale=False))
+        settings = replace(self.s, width=384, height=216, upscale="enhanced")
+        regular = self.convert("regular_upscale", replace(settings, upscale="off"))
         enhanced = self.convert("enhanced_upscale", settings)
         info = probe(TOOLS, enhanced)
         self.assertEqual((info.width, info.height, info.codec), (384, 216, "h264"))
@@ -139,11 +145,47 @@ class ConversionTests(unittest.TestCase):
         for inactive in (replace(settings, width=48, height=28),
                          replace(settings, mode="original"), replace(settings, x=1000)):
             self.assertEqual(ffmpeg.filter_graph(self.media, inactive, "libx264"),
-                             ffmpeg.filter_graph(self.media, replace(inactive, upscale=False), "libx264"))
+                             ffmpeg.filter_graph(self.media, replace(inactive, upscale="off"), "libx264"))
 
         if "prores_ks" in self.encoders:
             mov = self.convert("enhanced_prores", replace(settings, container="mov", codec="prores"))
             self.assertEqual(probe(TOOLS, mov).pixel_format, "yuv422p10le")
+
+    def test_ai_upscaling_preserves_delayed_video_and_audio(self):
+        self.assertEqual(Settings.load({"upscale": True}).upscale, "enhanced")
+        self.assertEqual(Settings.load({"upscale": "ai"}).upscale, "ai")
+        input_video = self.root / "small variable ai.mp4"
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc2=size=64x36:rate=8:duration=1",
+                    "-vf", "select=not(eq(mod(n\\,3)\\,1))", "-fps_mode", "passthrough",
+                    "-c:v", "libx264", "-threads:v", 2, input_video)
+        source = self.root / "AI 遅延.mp4"
+        self.ffmpeg("-itsoffset", "0.25", "-i", input_video, "-f", "lavfi", "-i", "sine=duration=1.25",
+                    "-c:v", "copy", "-c:a", "aac", source)
+        media = probe(TOOLS, source)
+        settings = replace(self.s, width=144, height=288, rotation=90, upscale="ai", background="gradient")
+        regular = self.convert("regular_ai_comparison", replace(settings, upscale="enhanced"), media)
+
+        runner = ExportRunner(TOOLS)
+        finished = []
+        runner.completed.connect(lambda *args: finished.append(args))
+        choices = hw_choices("h264", self.encoders)
+        active = replace(settings, hardware=True, encoder=choices[0]) if choices else settings
+        runner.start(media, active, self.encoders, self.root, "enhanced_ai")
+        self.wait_until(lambda: bool(finished), timeout=45)
+        state, output, log, _ = finished.pop()
+        self.assertEqual(state, "done", log)
+        info = probe(TOOLS, output)
+        self.assertEqual((info.width, info.height, info.audio[0].codec), (144, 288, "aac"))
+        self.assertEqual(self.frame_times(output), self.frame_times(regular))
+        self.assertGreater(self.frame_times(output)[0], 0)
+        self.assertIsNotNone(ImageChops.difference(self.image(regular), self.image(output)).getbbox())
+
+        runner.start(media, settings, self.encoders, self.root, "cancelled_ai")
+        runner.cancel()
+        self.wait_until(lambda: bool(finished), timeout=20)
+        self.assertEqual(finished[0][0], "cancelled")
+        self.assertFalse((self.root / "cancelled_ai.mp4").exists())
+        self.assertFalse(list(self.root.glob(".videoresizer-*")))
 
     def test_gradient_image_and_blur(self):
         settings = replace(self.s, color_a="#243852", color_b="#407fc2", background="gradient")
@@ -186,19 +228,13 @@ class ConversionTests(unittest.TestCase):
         m = probe(TOOLS, source)
         output = self.convert("variable_out", media=m)
 
-        def times(path):
-            result = run([TOOLS.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
-                          "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(path)],
-                         check=True, stdout=PIPE)
-            return [float(item["best_effort_timestamp_time"]) for item in json.loads(result.stdout)["frames"]]
-
-        self.assertEqual(times(source), times(output))
+        self.assertEqual(self.frame_times(source), self.frame_times(output))
         self.assertNotEqual(m.fps, self.media.fps)
         self.assertFalse(probe(TOOLS, output).audio)
         converted = self.convert("variable_cfr", replace(self.s, fps="60"), m)
         self.assertEqual(probe(TOOLS, converted).fps, 60)
-        enhanced = self.convert("variable_upscale", replace(self.s, width=384, height=216, upscale=True), m)
-        self.assertEqual(times(source), times(enhanced))
+        enhanced = self.convert("variable_upscale", replace(self.s, width=384, height=216, upscale="enhanced"), m)
+        self.assertEqual(self.frame_times(source), self.frame_times(enhanced))
 
     def test_multiple_audio_and_color_tags(self):
         source = self.root / "multiple.mkv"
@@ -268,7 +304,7 @@ class ConversionTests(unittest.TestCase):
             self.assertIn("hw_any", " ".join(next(cmd for cmd in commands if "h264_qsv" in cmd)))
 
     def test_windows_hardware_export_arguments(self):
-        settings = replace(self.s, width=1920, height=1080, fps="30", upscale=True)
+        settings = replace(self.s, width=1920, height=1080, fps="30", upscale="enhanced")
         output = self.root / "encoder-args.mp4"
         nvenc = export_command(TOOLS, self.media, settings, "h264_nvenc", output)
         software = export_command(TOOLS, self.media, settings, "libx264", output)
@@ -294,7 +330,7 @@ class ConversionTests(unittest.TestCase):
         for encoder, codec in codecs.items():
             with self.subTest(encoder=encoder):
                 settings = replace(self.s, width=640, height=384, fps="30", audio="mute",
-                                   upscale=True, hardware=True, codec=codec, encoder=encoder)
+                                   upscale="enhanced", hardware=True, codec=codec, encoder=encoder)
                 media = probe(TOOLS, self.convert(encoder, settings))
                 self.assertEqual((media.width, media.height, media.codec), (640, 384, codec))
 
@@ -378,8 +414,9 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(window.selected.settings.rotation, 90)
         window.commit(replace(self.s, width=384, height=216))
         regular = window.canvas.render_frame()
-        window.inspector.controls["upscale"].click()
-        self.assertTrue(window.settings.upscale)
+        upscale = window.inspector.controls["upscale"]
+        upscale.setCurrentIndex(upscale.findData("enhanced"))
+        self.assertEqual(window.settings.upscale, "enhanced")
         self.assertIn("384 × 216", window.inspector.upscale_status.text())
         self.assertNotEqual(window.canvas.render_frame(), regular)
 

@@ -62,7 +62,7 @@ def check_package(window, source: Path, report: Path) -> None:
             report.write_text("Waiting for the exported video.", encoding="utf-8")
             window.folder = str(report.parent)
             window.rule = "package-check"
-            window.commit(replace(window.settings, width=256, height=144, upscale=True))
+            window.commit(replace(window.settings, width=256, height=144, upscale="ai"))
             window.export_selected()
         elif phase == "export":
             job = window.selected

@@ -227,7 +227,7 @@ def scaled_clip(rect: Rect, visible: Rect, *, enhancement: float = 0.0) -> str:
     return ",".join(filters)
 
 
-def filter_graph(media: Media, settings: Settings, encoder: str) -> str:
+def filter_graph(media: Media, settings: Settings, encoder: str, *, ai_size: tuple[int, int] | None = None) -> str:
     width, height = settings.width, settings.height
     rect = placement(media, settings)
     visible = rect.clip(width, height)
@@ -237,6 +237,10 @@ def filter_graph(media: Media, settings: Settings, encoder: str) -> str:
     range_name = "pc" if full_range(media) else "tv"
     scale_color = f"in_color_matrix={matrix_name(media)}:out_color_matrix={matrix_name(media)}:out_range={range_name}"
     sw, sh = source_size(media)
+    stream = f"[0:{media.index}]"
+    if ai_size:
+        sw, sh = max(1, round(ai_size[0] * media.sar)), ai_size[1]
+        stream = "[1:v:0]"
     chain = [f"scale={sw}:{sh}:flags=lanczos:{scale_color}", f"format={working}", "setsar=1",
              *rotation_filters(media.rotation, (sw, sh))]
     chain.extend(rotation_filters(settings.rotation, rotated_size(sw, sh, media.rotation)))
@@ -245,7 +249,7 @@ def filter_graph(media: Media, settings: Settings, encoder: str) -> str:
     if settings.flip_v:
         chain.append("vflip")
     chain.append("split=2[srcbg][srcfg]" if visible else "null[srcbg]")
-    parts = [f"[0:{media.index}]" + ",".join(chain)]
+    parts = [stream + ",".join(chain)]
     if settings.background == "blur":
         backdrop = placement(media, settings, backdrop=True)
         sigma = blur_sigma(settings, width, height)
@@ -261,14 +265,15 @@ def filter_graph(media: Media, settings: Settings, encoder: str) -> str:
         source = (f"[srcbg]crop=1:1:0:0,pad={width}:{height}:0:0,"
                   f"lutyuv=y={y}:u={u}:v={v}")
         if settings.background in ("gradient", "image"):
+            still = 2 if ai_size else 1
             parts.extend([f"{source}[base]",
-                          f"[1:v]scale={width}:{height}:out_color_matrix={matrix_name(media)}:out_range={range_name},"
+                          f"[{still}:v]scale={width}:{height}:out_color_matrix={matrix_name(media)}:out_range={range_name},"
                           f"format={working},setsar=1[still]",
                           f"[base][still]overlay=format={overlay}[bg]"])
         else:
             parts.append(f"{source}[bg]")
     if visible:
-        enhancement = upscale_amount(media, settings, rect)
+        enhancement = upscale_amount(media, settings, rect) if settings.upscale == "enhanced" else 0.0
         parts.append(f"[srcfg]{scaled_clip(rect, visible, enhancement=enhancement)}[fg]")
         parts.append(f"[bg][fg]overlay={visible.x}:{visible.y}:format={overlay}:eof_action=pass[mixed]")
     else:
@@ -314,14 +319,18 @@ def quality_args(settings: Settings, encoder: str, source_fps: float = 30.0) -> 
 
 
 def export_command(tools: Tools, media: Media, settings: Settings, encoder: str,
-                   output: Path, backdrop: Path | None = None) -> list[str]:
+                   output: Path, backdrop: Path | None = None, *, ai_size: tuple[int, int] | None = None) -> list[str]:
     validate(settings, media)
+    # Both inputs to AI export share the original container's time origin, including any audio lead-in.
+    origin = ["-itsoffset", f"{-media.start:.6f}"] if ai_size else ["-start_at_zero"]
     command = [tools.ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "warning",
                "-filter_complex_threads", "2", "-progress", "pipe:1", "-nostats",
-               "-copyts", "-start_at_zero", *device_args(encoder), *file_input(media.path, clear_rotation=True)]
+               "-copyts", *device_args(encoder), *origin, *file_input(media.path, clear_rotation=True)]
+    if ai_size:
+        command.extend([*LOCAL, "-f", "nut", "-probesize", "32", "-analyzeduration", "1", "-i", "pipe:0"])
     if backdrop:
         command.extend(file_input(backdrop))
-    command.extend(["-filter_complex", filter_graph(media, settings, encoder), "-map", "[out]",
+    command.extend(["-filter_complex", filter_graph(media, settings, encoder, ai_size=ai_size), "-map", "[out]",
                     "-map_metadata", "-1", "-map_chapters", "-1",
                     "-c:v", encoder, *quality_args(settings, encoder, float(media.fps or 30)), "-fps_mode", "passthrough",
                     "-enc_time_base:v", "filter",
