@@ -93,6 +93,7 @@ cmake_install x265 "$work/x265/source" \
 if $windows; then
     unpack nv-codec-headers.tar.gz nv-codec-headers
     unpack libvpl.tar.gz libvpl
+    (cd "$work/libvpl" && git apply --unidiff-zero "$project/scripts/libvpl-ucrt.patch")
     make -C "$work/nv-codec-headers" install PREFIX="$prefix"
     cmake_install libvpl "$work/libvpl" -DBUILD_SHARED_LIBS=OFF -DINSTALL_EXAMPLES=OFF
     if [[ ! -f "$archives/amf-headers.tar.gz" ]]; then
@@ -136,5 +137,5 @@ if $windows; then
     tar -czf "$project/VideoResizer-FFmpeg-sources.tar.gz" \
         -C "$archives" ffmpeg-9.0.2.tar.xz x264.tar.gz x265.tar.gz zlib.tar.gz \
         nv-codec-headers.tar.gz libvpl.tar.gz amf-headers.tar.gz \
-        -C "$project" scripts/build-ffmpeg.sh scripts/ffmpeg-sources.txt
+        -C "$project" scripts/build-ffmpeg.sh scripts/ffmpeg-sources.txt scripts/libvpl-ucrt.patch
 fi

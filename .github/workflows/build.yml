@@ -35,7 +35,8 @@ jobs:
           path: |
             bin
             VideoResizer-FFmpeg-sources.tar.gz
-          key: ffmpeg-windows-x64-${{ hashFiles('scripts/build-ffmpeg.sh', 'scripts/ffmpeg-sources.txt') }}
+          key: ffmpeg-windows-x64-${{ hashFiles('scripts/build-ffmpeg.sh', 'scripts/ffmpeg-sources.txt', 'scripts/libvpl-ucrt.patch') }}
+          save-always: true
       - uses: msys2/setup-msys2@v2
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         with:
@@ -104,6 +105,7 @@ jobs:
         with:
           path: bin
           key: ffmpeg-macos-arm64-${{ hashFiles('scripts/build-ffmpeg.sh', 'scripts/ffmpeg-sources.txt') }}
+          save-always: true
       - name: Build the bundled FFmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: |
