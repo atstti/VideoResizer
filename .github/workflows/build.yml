@@ -42,7 +42,7 @@ jobs:
         with:
           msystem: UCRT64
           install: >-
-            git make curl diffutils
+            git make curl diffutils patch
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf
       - name: Build the bundled FFmpeg

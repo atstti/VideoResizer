@@ -93,7 +93,7 @@ cmake_install x265 "$work/x265/source" \
 if $windows; then
     unpack nv-codec-headers.tar.gz nv-codec-headers
     unpack libvpl.tar.gz libvpl
-    (cd "$work/libvpl" && git apply --unidiff-zero "$project/scripts/libvpl-ucrt.patch")
+    patch -d "$work/libvpl" -p1 --batch --forward < "$project/scripts/libvpl-ucrt.patch"
     make -C "$work/nv-codec-headers" install PREFIX="$prefix"
     cmake_install libvpl "$work/libvpl" -DBUILD_SHARED_LIBS=OFF -DINSTALL_EXAMPLES=OFF
     if [[ ! -f "$archives/amf-headers.tar.gz" ]]; then
