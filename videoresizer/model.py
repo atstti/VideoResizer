@@ -119,6 +119,7 @@ class Settings:
     zoom_x: int = 100
     zoom_y: int = 100
     lock_scale: bool = True
+    upscale: bool = False
     x: int = 0
     y: int = 0
     rotation: int = 0
@@ -238,6 +239,17 @@ def placement(media: Media, settings: Settings, *, backdrop: bool = False) -> Re
     w, h = max(1, round_px(base_w * zx)), max(1, round_px(base_h * zy))
     x, y = (0, 0) if backdrop else (settings.x, settings.y)
     return Rect((width - w) // 2 + x, (height - h) // 2 + y, w, h)
+
+
+def upscale_amount(media: Media, settings: Settings, rect: Rect) -> float:
+    """Use the placed video size after rotation and pixel-aspect correction."""
+    if not settings.upscale or min(rect.w, rect.h) < 3:
+        return 0.0
+    width, height = rotated_size(*native_size(media), settings.rotation)
+    if min(width, height) < 8:
+        return 0.0
+    factor = max(rect.w / width, rect.h / height)
+    return min(1.0, max(0.0, (factor - 1.0) / 1.5))
 
 
 def validate(settings: Settings, media: Media) -> None:

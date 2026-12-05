@@ -62,7 +62,7 @@ def check_package(window, source: Path, report: Path) -> None:
             report.write_text("Waiting for the exported video.", encoding="utf-8")
             window.folder = str(report.parent)
             window.rule = "package-check"
-            window.commit(replace(window.settings, width=72, height=128))
+            window.commit(replace(window.settings, width=256, height=144, upscale=True))
             window.export_selected()
         elif phase == "export":
             job = window.selected
@@ -70,7 +70,7 @@ def check_package(window, source: Path, report: Path) -> None:
                 finish(job.log)
             elif job.result:
                 media = probe(window.tools, job.result)
-                if (media.width, media.height, media.codec) == (72, 128, "h264"):
+                if (media.width, media.height, media.codec) == (256, 144, "h264"):
                     finish()
                 else:
                     finish("Export format did not match the smoke test settings.")

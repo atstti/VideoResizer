@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import mkstemp
 
 from .backdrop import blur_sigma, solid_color, static_backdrop
-from .model import COPY_AUDIO, FPS, PROFILES, Media, Rect, Settings, placement, ratio_text, rotated_size, source_size, validate
+from .model import COPY_AUDIO, FPS, PROFILES, Media, Rect, Settings, placement, ratio_text, rotated_size, source_size, upscale_amount, validate
 
 LOCAL = ["-protocol_whitelist", "file,pipe"]
 HW_SUFFIXES = {
@@ -207,9 +207,24 @@ def solid_yuv(media: Media, settings: Settings, bit_depth: int) -> tuple[int, in
     return tuple(round(v * scale) for v in (16 + 219 * luma, 128 + 224 * cb, 128 + 224 * cr))
 
 
-def scaled_clip(rect: Rect, visible: Rect) -> str:
-    return (f"scale={rect.w}:{rect.h}:flags=lanczos,setsar=1,"
-            f"crop={visible.w}:{visible.h}:{visible.x - rect.x}:{visible.y - rect.y}")
+def scaled_clip(rect: Rect, visible: Rect, *, enhancement: float = 0.0) -> str:
+    filters = []
+    flags = "lanczos"
+    if enhancement:
+        threshold = 0.07 * enhancement
+        filters.append(f"deblock=filter=weak:block=8:alpha={threshold:.4f}:beta=0.04:gamma=0.04:planes=1")
+        # Use only spatial smoothing, as zero temporal strength invokes FFmpeg's defaults.
+        luma = 0.8 + 2.4 * enhancement
+        chroma = 0.8 + 1.6 * enhancement
+        filters.append(f"hqdn3d={luma:.4f}:{chroma:.4f}:0.001:0.001")
+        filters.append(f"unsharp=lx=5:ly=5:la={0.28 * enhancement:.4f}")
+        flags = "spline+accurate_rnd"
+    filters.extend((f"scale={rect.w}:{rect.h}:flags={flags}", "setsar=1",
+                    f"crop={visible.w}:{visible.h}:{visible.x - rect.x}:{visible.y - rect.y}"))
+    if enhancement and min(visible.w, visible.h) >= 3:
+        # Sharpen luminance after clipping so large off-canvas areas don't incur the cost.
+        filters.append(f"cas=strength={0.32 * enhancement:.4f}:planes=1")
+    return ",".join(filters)
 
 
 def filter_graph(media: Media, settings: Settings, encoder: str) -> str:
@@ -253,7 +268,8 @@ def filter_graph(media: Media, settings: Settings, encoder: str) -> str:
         else:
             parts.append(f"{source}[bg]")
     if visible:
-        parts.append(f"[srcfg]{scaled_clip(rect, visible)}[fg]")
+        enhancement = upscale_amount(media, settings, rect)
+        parts.append(f"[srcfg]{scaled_clip(rect, visible, enhancement=enhancement)}[fg]")
         parts.append(f"[bg][fg]overlay={visible.x}:{visible.y}:format={overlay}:eof_action=pass[mixed]")
     else:
         parts.append("[bg]null[mixed]")

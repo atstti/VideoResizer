@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBo
 from .ffmpeg import EncoderReport, encoder_label, hw_choices
 from .i18n import CODEC_LABELS
 from .model import (BACKGROUNDS, CODECS, COPY_AUDIO, FPS, MODES, PROFILES, RATIOS, RESOLUTIONS, Media,
-                    Settings, native_size, placement, ratio_text, round_px)
+                    Settings, native_size, placement, ratio_text, round_px, upscale_amount)
 from .widgets import button, column, frame, label, set_choices, spin, tool
 
 
@@ -176,6 +176,10 @@ class Inspector(QWidget):
         self.row(form, "", self.pair(self.text("width", "dim"), self.number("width", 2, 8192, " px", self.set_width),
                                      self.text("height", "dim"), self.number("height", 2, 8192, " px", self.set_height)))
         self.row(form, "", self.check("lock_canvas", "lock_ratio"))
+        self.row(form, "", self.check("upscale", "upscale"))
+        self.upscale_status = label("", "dim")
+        self.upscale_status.setWordWrap(True)
+        self.row(form, "", self.upscale_status)
 
         form = self.group(root, "placement")
         self.combo(form, "mode", [(key, key) for key in MODES], self.set_mode)
@@ -326,6 +330,16 @@ class Inspector(QWidget):
             widget.setStyleSheet(f"background-color: {color_text}; color: {'#141922' if color.lightness() > 150 else '#ffffff'};")
         self.image_name.setText(Path(s.image_path).name if s.image_path else self.t("no_image"))
         self.image_name.setVisible(s.background == "image")
+        self.controls["upscale"].setToolTip(self.t("upscale_hint"))
+        upscale_status = ""
+        if s.upscale and media:
+            rect = placement(media, s)
+            if rect.clip(s.width, s.height) and upscale_amount(media, s, rect):
+                upscale_status = self.t("upscale_active").format(width=rect.w, height=rect.h)
+            else:
+                upscale_status = self.t("upscale_idle")
+        self.upscale_status.setText(upscale_status)
+        self.upscale_status.setVisible(bool(upscale_status))
         self.controls["hardware"].setEnabled(s.hardware or (bool(choices) and s.codec not in PROFILES))
         self.controls["faststart"].setEnabled(s.container == "mp4")
         self.controls["quality"].setEnabled(s.codec not in PROFILES)

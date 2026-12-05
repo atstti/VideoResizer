@@ -4,11 +4,11 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QTransform
 from PySide6.QtWidgets import QWidget
-from PIL import Image
+from PIL import Image, ImageFilter
 from PIL.ImageQt import ImageQt
 
 from .backdrop import blurred_backdrop, solid_color, static_backdrop
-from .model import Media, Settings, native_size, placement
+from .model import Media, Settings, native_size, placement, upscale_amount
 from .theme import icon_pixmap
 
 ALIGN = Qt.AlignmentFlag.AlignCenter
@@ -38,6 +38,8 @@ class Canvas(QWidget):
         self.settings = Settings()
         self.frame = QImage()
         self.prepared = QImage()
+        self.upscaled = QImage()
+        self.upscaled_key = None
         self.original = QImage()
         self.background = QImage()
         self.frame_key = None
@@ -109,6 +111,27 @@ class Canvas(QWidget):
                 pass
         return self.background
 
+    def enhanced_foreground(self, bounds: QRectF, amount: float) -> QImage:
+        # Keep the preview work bounded even when FILL places a large frame off-canvas.
+        dpr = self.devicePixelRatioF()
+        scale = min(dpr, 960 / max(bounds.width(), bounds.height()))
+        size = max(1, round(bounds.width() * scale)), max(1, round(bounds.height() * scale))
+        key = (self.prepared.cacheKey(), size, amount)
+        if self.upscaled_key != key:
+            source = self.prepared.convertToFormat(QImage.Format.Format_RGB888)
+            image = Image.frombytes("RGB", (source.width(), source.height()), source.constBits(),
+                                    "raw", "RGB", source.bytesPerLine(), 1)
+            y, cb, cr = image.convert("YCbCr").split()
+            y = Image.blend(y, y.filter(ImageFilter.BoxBlur(1)), 0.09 * amount)
+            y = y.filter(ImageFilter.UnsharpMask(radius=1, percent=round(28 * amount), threshold=2))
+            luminance = y.resize(size, Image.Resampling.LANCZOS)
+            luminance = luminance.filter(ImageFilter.UnsharpMask(radius=1, percent=round(35 * amount), threshold=2))
+            image = Image.merge("YCbCr", (luminance, cb.resize(size, Image.Resampling.BICUBIC),
+                                         cr.resize(size, Image.Resampling.BICUBIC)))
+            self.upscaled = ImageQt(image.convert("RGB")).copy()
+            self.upscaled_key = key
+        return self.upscaled
+
     def paint_composition(self, p: QPainter, stage: QRectF) -> QRectF:
         s = self.settings
         self.rotate_image()
@@ -121,10 +144,13 @@ class Canvas(QWidget):
         rect = placement(self.media, s)
         sx, sy = stage.width() / s.width, stage.height() / s.height
         bounds = QRectF(stage.x() + rect.x * sx, stage.y() + rect.y * sy, rect.w * sx, rect.h * sy)
-        p.save()
-        p.setClipRect(stage)
-        p.drawImage(bounds, self.prepared)
-        p.restore()
+        if stage.intersects(bounds):
+            amount = upscale_amount(self.media, s, rect)
+            foreground = self.enhanced_foreground(bounds, amount) if amount else self.prepared
+            p.save()
+            p.setClipRect(stage)
+            p.drawImage(bounds, foreground)
+            p.restore()
         return bounds
 
     def render_frame(self) -> QImage:

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -126,6 +126,25 @@ class ConversionTests(unittest.TestCase):
             shifted = self.convert(f"outside_{bg}", replace(s, x=1000))
             self.assertion_pixel(self.image(shifted), (27, 48), color)
 
+    def test_enhanced_upscaling(self):
+        settings = replace(self.s, width=384, height=216, upscale=True)
+        regular = self.convert("regular_upscale", replace(settings, upscale=False))
+        enhanced = self.convert("enhanced_upscale", settings)
+        info = probe(TOOLS, enhanced)
+        self.assertEqual((info.width, info.height, info.codec), (384, 216, "h264"))
+        self.assertEqual([track.codec for track in info.audio], ["aac"])
+        self.assertAlmostEqual(info.duration, self.media.duration, delta=0.05)
+        self.assertIsNotNone(ImageChops.difference(self.image(regular), self.image(enhanced)).getbbox())
+
+        for inactive in (replace(settings, width=48, height=28),
+                         replace(settings, mode="original"), replace(settings, x=1000)):
+            self.assertEqual(ffmpeg.filter_graph(self.media, inactive, "libx264"),
+                             ffmpeg.filter_graph(self.media, replace(inactive, upscale=False), "libx264"))
+
+        if "prores_ks" in self.encoders:
+            mov = self.convert("enhanced_prores", replace(settings, container="mov", codec="prores"))
+            self.assertEqual(probe(TOOLS, mov).pixel_format, "yuv422p10le")
+
     def test_gradient_image_and_blur(self):
         settings = replace(self.s, color_a="#243852", color_b="#407fc2", background="gradient")
         result = self.image(self.convert("gradient", settings))
@@ -178,6 +197,8 @@ class ConversionTests(unittest.TestCase):
         self.assertFalse(probe(TOOLS, output).audio)
         converted = self.convert("variable_cfr", replace(self.s, fps="60"), m)
         self.assertEqual(probe(TOOLS, converted).fps, 60)
+        enhanced = self.convert("variable_upscale", replace(self.s, width=384, height=216, upscale=True), m)
+        self.assertEqual(times(source), times(enhanced))
 
     def test_multiple_audio_and_color_tags(self):
         source = self.root / "multiple.mkv"
@@ -247,12 +268,14 @@ class ConversionTests(unittest.TestCase):
             self.assertIn("hw_any", " ".join(next(cmd for cmd in commands if "h264_qsv" in cmd)))
 
     def test_windows_hardware_export_arguments(self):
-        settings = replace(self.s, width=1920, height=1080, fps="30")
+        settings = replace(self.s, width=1920, height=1080, fps="30", upscale=True)
         output = self.root / "encoder-args.mp4"
         nvenc = export_command(TOOLS, self.media, settings, "h264_nvenc", output)
         software = export_command(TOOLS, self.media, settings, "libx264", output)
         apple = export_command(TOOLS, self.media, settings, "h264_videotoolbox", output)
-        self.assertIn("format=nv12", nvenc[nvenc.index("-filter_complex") + 1])
+        nvenc_filters = nvenc[nvenc.index("-filter_complex") + 1]
+        self.assertIn("format=nv12", nvenc_filters)
+        self.assertIn("deblock=", nvenc_filters)
         self.assertIn("-b:v", nvenc)
         self.assertIn("format=yuv420p", software[software.index("-filter_complex") + 1])
         self.assertIn("-crf", software)
@@ -271,7 +294,7 @@ class ConversionTests(unittest.TestCase):
         for encoder, codec in codecs.items():
             with self.subTest(encoder=encoder):
                 settings = replace(self.s, width=640, height=384, fps="30", audio="mute",
-                                   hardware=True, codec=codec, encoder=encoder)
+                                   upscale=True, hardware=True, codec=codec, encoder=encoder)
                 media = probe(TOOLS, self.convert(encoder, settings))
                 self.assertEqual((media.width, media.height, media.codec), (640, 384, codec))
 
@@ -353,6 +376,12 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(window.export.text(), "Export")
         window.set_individual(True)
         self.assertEqual(window.selected.settings.rotation, 90)
+        window.commit(replace(self.s, width=384, height=216))
+        regular = window.canvas.render_frame()
+        window.inspector.controls["upscale"].click()
+        self.assertTrue(window.settings.upscale)
+        self.assertIn("384 × 216", window.inspector.upscale_status.text())
+        self.assertNotEqual(window.canvas.render_frame(), regular)
 
 
 if __name__ == "__main__":
