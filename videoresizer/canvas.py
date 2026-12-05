@@ -4,7 +4,8 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QTransform
 from PySide6.QtWidgets import QWidget
-from PIL.ImageQt import ImageQt, fromqimage
+from PIL import Image
+from PIL.ImageQt import ImageQt
 
 from .backdrop import blurred_backdrop, solid_color, static_backdrop
 from .model import Media, Settings, native_size, placement
@@ -98,7 +99,10 @@ class Canvas(QWidget):
             try:
                 if s.background == "blur":
                     if not self.prepared.isNull():
-                        self.background = ImageQt(blurred_backdrop(s, fromqimage(self.prepared), dims)).copy()
+                        rgb = self.prepared.convertToFormat(QImage.Format.Format_RGB888)
+                        image = Image.frombytes("RGB", (rgb.width(), rgb.height()), rgb.constBits(),
+                                                "raw", "RGB", rgb.bytesPerLine(), 1)
+                        self.background = ImageQt(blurred_backdrop(s, image, dims)).copy()
                 else:
                     self.background = ImageQt(static_backdrop(s, dims)).copy()
             except (OSError, ValueError):

@@ -574,9 +574,7 @@ class Window(QMainWindow):
                 self.playback.set_media(self.media)
                 self.status.setText(self.t("hdr_block") if self.media.hdr else self.t("idle"))
             else:
-                self.playback.cancel()
-                self.playback.media = None
-                self.on_position(0)
+                self.playback.clear_media()
         self.refresh_editor()
         self.refresh_queue()
 
@@ -601,9 +599,7 @@ class Window(QMainWindow):
         if self.jobs:
             self.queue.setCurrentRow(min(row, len(self.jobs) - 1))
         else:
-            self.playback.cancel()
-            self.playback.media = None
-            self.on_position(0)
+            self.playback.clear_media()
             self.refresh_editor()
 
     def set_individual(self, selected):
@@ -817,6 +813,6 @@ class Window(QMainWindow):
                 self.cancel_export()
             event.ignore()
             return
-        self.playback.cancel()
+        self.playback.clear_media()
         self.save_preferences()
         super().closeEvent(event)

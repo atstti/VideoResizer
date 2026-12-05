@@ -9,7 +9,7 @@ analysis = Analysis(
     [str(root / "videoresizer" / "__main__.py")],
     pathex=[str(root)],
     binaries=[],
-    datas=[],
+    datas=[(str(root / "THIRD_PARTY.md"), "."), (str(root / "licenses"), "licenses")],
     hiddenimports=[],
     excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtPdf"],
     noarchive=False,

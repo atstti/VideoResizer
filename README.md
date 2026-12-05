@@ -54,7 +54,7 @@ py -3.12-64 -m venv .venv
 
 FFmpegが縮小した動画フレームを少数ずつ読み込み、Qtが共通のピクセル座標で合成します。書き出しは元の解像度の素材からFFmpegで処理します。プレビュー再生は負荷を抑えるため24 fpsで、縮小時の補間、ぼかしの近似、コーデックによる色差でプレビューと最終画素に差が出る場合があります。書き出しのフレームレートを「元動画と同じ」にすると、入力のフレームタイムスタンプを引き継ぎます。
 
-PQ/HLGのHDR素材は読み込み時に警告し、書き出しを止めます。VideoToolbox、NVENC、Quick Sync Video、AMFは、FFmpegの対応と短い試験エンコードの両方で確認します。ハードウェア書き出しに失敗した場合は、確認ダイアログから同じジョブをCPUで再試行できます。Qt Multimediaで再生できる音声は、再生中のプレビューで聞けます。
+PQ/HLGやHDRメタデータを検出した素材は読み込み時に警告し、書き出しを止めます。VideoToolbox、NVENC、Quick Sync Video、AMFは、FFmpegの対応と短い試験エンコードの両方で確認します。ハードウェア書き出しに失敗した場合は、確認ダイアログから同じジョブをCPUで再試行できます。Qt Multimediaで再生できる音声は、再生中のプレビューで聞けます。
 
 ## テストとパッケージのビルド
 
@@ -74,3 +74,5 @@ python -m PyInstaller --noconfirm VideoResizer.spec
 | Windows x64 | `dist/VideoResizer/VideoResizer.exe` と実行時ライブラリ。CIではフォルダ全体をポータブルZIPにします。 |
 
 `.github/workflows/build.yml` がそれぞれのネイティブランナーでテスト、パッケージ化、起動チェックを実行します。FFmpegとFFprobeの外部実行ファイルは配布物に含まれません。再配布用に独自のFFmpegビルドを追加する場合は、使用するビルドのライセンス、ビルド設定、依存ライブラリを確認し、ライセンス文書と対応ソースの提供方法を用意してください。[FFmpegのライセンス情報](https://ffmpeg.org/legal.html)
+
+Qt Multimediaがプレビュー再生に使うFFmpeg共有ライブラリのライセンス、対応ソース、ビルド設定の詳細は [THIRD_PARTY.md](THIRD_PARTY.md) を参照してください。

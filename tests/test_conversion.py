@@ -12,7 +12,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -43,6 +43,18 @@ class ConversionTests(unittest.TestCase):
         cls.path = cls.root / "素材 ファイル.mp4"
         cls.sample("96x54", "12", cls.path, audio=True)
         cls.media = probe(TOOLS, cls.path)
+        chart = Image.new("RGB", (96, 54))
+        draw = ImageDraw.Draw(chart)
+        for box, color in (
+            ((0, 0, 47, 26), (183, 40, 21)), ((48, 0, 95, 26), (29, 153, 72)),
+            ((0, 27, 47, 53), (27, 50, 165)), ((48, 27, 95, 53), (192, 169, 29)),
+        ):
+            draw.rectangle(box, fill=color)
+        chart_path = cls.root / "chart.png"
+        chart.save(chart_path)
+        cls.chart = cls.root / "color chart.mp4"
+        cls.ffmpeg("-loop", 1, "-framerate", 12, "-i", chart_path, "-t", 1, "-threads:v", 2,
+                   "-c:v", "libx264", "-pix_fmt", "yuv420p", cls.chart)
         cls.s = Settings(width=54, height=96)
 
     @staticmethod
@@ -126,15 +138,16 @@ class ConversionTests(unittest.TestCase):
 
     def test_display_matrix_rotation_and_anamorphic(self):
         rotated = self.root / "90° mobile.mov"
-        self.ffmpeg("-display_rotation", 90, "-i", self.path, "-map", "0:v:0", "-c", "copy", rotated)
+        self.ffmpeg("-display_rotation", 90, "-i", self.chart, "-map", "0:v:0", "-c", "copy", rotated)
         m = probe(TOOLS, rotated)
         self.assertEqual(m.rotation, -90)
         self.assertEqual(native_size(m), (54, 96))
         rotated_output = self.convert("rotated", media=m)
         self.assertEqual(probe(TOOLS, rotated_output).rotation, 0)
-        original = self.image(self.path)
-        expected = original.transpose(Image.Transpose.ROTATE_90)
-        self.assertion_pixel(self.image(rotated_output), (9, 15), expected.getpixel((9, 15)), delta=24)
+        expected = self.image(self.chart).transpose(Image.Transpose.ROTATE_90)
+        result = self.image(rotated_output)
+        for point in ((13, 24), (40, 24), (13, 72), (40, 72)):
+            self.assertion_pixel(result, point, expected.getpixel(point), delta=8)
         anamorphic = self.root / "anamorphic.mp4"
         self.ffmpeg("-i", self.path, "-an", "-vf", "setsar=3/2", "-c:v", "libx264", anamorphic)
         m = probe(TOOLS, anamorphic)
@@ -204,7 +217,9 @@ class ConversionTests(unittest.TestCase):
         reports = []
         runner = ExportRunner(TOOLS)
         runner.completed.connect(lambda *args: reports.append(args))
-        runner.start(self.media, self.s, self.encoders, self.root, "cancel_me")
+        large = replace(self.s, width=2160, height=3840)
+        runner.start(self.media, large, self.encoders, self.root, "cancel_me")
+        self.wait_until(lambda: runner.process is not None and runner.process.processId() > 0)
         runner.cancel()
         self.wait_until(lambda: bool(reports))
         self.assertEqual(reports.pop()[0], "cancelled")
@@ -231,8 +246,9 @@ class ConversionTests(unittest.TestCase):
     def test_preview_equivalence_and_ui_export(self):
         window = Window()
         window.show()
+        self.addCleanup(QTest.qWait, 200)
         self.addCleanup(window.close)
-        window.add_files([str(self.path)])
+        window.add_files([str(self.chart)])
         self.wait_until(lambda: window.media is not None and not window.canvas.frame.isNull())
         self.wait_until(lambda: window.encoders is not None)
         window.commit(replace(self.s, rotation=90, flip_h=True, x=6, y=-7, mode="fill", zoom_x=72, zoom_y=72,
@@ -245,8 +261,11 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(window.selected.job_status, "done", window.selected.log)
         qt_image = window.canvas.render_frame()
         result = self.image(window.selected.result)
-        for pixel in ((1, 0), (12, 3), (8, 10), (15, 25), (20, 34), (43, 90), (0, 90)):
-            self.assertion_pixel(result, pixel, qt_image.pixelColor(*pixel).getRgb()[:3], delta=30)
+        for pixel in ((1, 0), (12, 3), (8, 15), (41, 22), (11, 53), (43, 60), (43, 90), (0, 90)):
+            self.assertion_pixel(result, pixel, qt_image.pixelColor(*pixel).getRgb()[:3], delta=10)
+        window.commit(replace(window.settings, background="blur"))
+        sample = window.canvas.render_frame().pixelColor(0, 0)
+        self.assertGreater(max(sample.getRgb()[:3]), 15)
         window.playback.step(1)
         self.wait_until(lambda: window.playback.current > 0)
         window.playback.toggle()
@@ -256,6 +275,8 @@ class ConversionTests(unittest.TestCase):
         window.playback.stop_playback()
         window.playback.seek(500)
         self.assertEqual(window.playback.current, 500)
+        window.restore(False)
+        self.assertEqual(window.settings.background, "color")
         window.restore(False)
         self.assertEqual(window.settings, Settings())
         window.restore(True)

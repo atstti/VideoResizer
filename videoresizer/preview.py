@@ -123,6 +123,16 @@ class Playback(QObject):
         self.position.emit(0)
         self.start(False)
 
+    def clear_media(self) -> None:
+        self.cancel()
+        self.media = None
+        self.current = 0
+        self.playing = False
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.state.emit(False)
+        self.position.emit(0)
+
     def cancel(self) -> None:
         self.step_id += 1
         self.seek_timer.stop()

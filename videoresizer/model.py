@@ -67,10 +67,11 @@ class Media:
     color_range: str
     pixel_format: str
     start: float = 0.0
+    hdr_side_data: bool = False
 
     @property
     def hdr(self) -> bool:
-        return self.transfer in {"smpte2084", "arib-std-b67"}
+        return self.hdr_side_data or self.transfer in {"smpte2084", "arib-std-b67"}
 
     @classmethod
     def from_probe(cls, path: Path, data: dict) -> Media:
@@ -86,6 +87,11 @@ class Media:
         sar = fraction(video.get("sample_aspect_ratio"), Fraction(1)) or Fraction(1)
         if sar < 0:
             sar = Fraction(1)
+        hdr_metadata = ("mastering display", "dovi configuration", "hdr dynamic metadata", "dolby vision")
+        hdr_side_data = any(
+            any(kind in item.get("side_data_type", "").lower() for kind in hdr_metadata)
+            for item in video.get("side_data_list", [])
+        )
         return cls(
             path, int(video["index"]), w, h, sar,
             fraction(video.get("display_aspect_ratio")) or Fraction(w, h) * sar,
@@ -98,7 +104,7 @@ class Media:
             int(number(fmt.get("size"))) or path.stat().st_size,
             rotation, video.get("color_space", ""), video.get("color_primaries", ""),
             video.get("color_transfer", ""), video.get("color_range", ""), video.get("pix_fmt", ""),
-            number(fmt.get("start_time")),
+            number(fmt.get("start_time")), hdr_side_data,
         )
 
 
@@ -179,7 +185,10 @@ def round_px(value: float) -> int:
 
 def ratio_text(width: int, height: int, sep: str = ":") -> str:
     divisor = gcd(width, height)
-    return f"{width // divisor}{sep}{height // divisor}"
+    w, h = width // divisor, height // divisor
+    if (w, h) == (7, 3):
+        w, h = 21, 9
+    return f"{w}{sep}{h}"
 
 
 def source_size(media: Media, square_pixels: bool = True) -> tuple[int, int]:

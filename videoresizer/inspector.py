@@ -46,6 +46,7 @@ class Inspector(QWidget):
         root.addLayout(heading)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)
         root.addWidget(self.tabs, 1)
         self.build_canvas(self.tab())
         self.build_background(self.tab())
@@ -141,7 +142,8 @@ class Inspector(QWidget):
 
     def check(self, key, caption):
         widget = QCheckBox(self.t(caption))
-        widget.toggled.connect(lambda value: self.update_settings(**{key: value}))
+        widget.toggled.connect(lambda value: self.update_settings(
+            **({key: value, "zoom_y": self.settings.zoom_x} if key == "lock_scale" and value else {key: value})))
         self.controls[key] = widget
         self.bindings.append((widget, "setText", caption))
         return widget
@@ -202,7 +204,7 @@ class Inspector(QWidget):
         self.image_name = label("", "dim")
         self.image_name.setWordWrap(True)
         self.row(form, "image_path", self.action("choose_image", self.pick_image, "open"), "image")
-        self.row(form, "image_name", self.image_name, "image")
+        form.addRow(self.image_name)
         self.slider(form, "blur", "blur_level", 1, 100)
         self.slider(form, "brightness", "brightness", 0, 200)
         self.slider(form, "saturation", "saturation", 0, 200)
@@ -264,17 +266,26 @@ class Inspector(QWidget):
                            if value not in PROFILES or s.container == "mov"]
             if key == "audio":
                 options = [("keep", "keep"), ("aac", "AAC"), ("mute", "mute")]
-                if not media or all(track.codec in COPY_AUDIO[s.container] for track in media.audio):
+                can_copy = not media or all(track.codec in COPY_AUDIO[s.container] for track in media.audio)
+                if can_copy or s.audio == "copy":
                     options.insert(1, ("copy", "copy"))
                 if s.container == "mov":
                     options.insert(-1, ("pcm", "PCM 24-bit"))
             if key == "encoder":
                 options = [("auto", "auto"), *((value, HW_LABELS[value.split("_")[-1]]) for value in choices)]
+                if s.encoder != "auto" and s.encoder not in choices:
+                    unavailable = HW_LABELS.get(s.encoder.split("_")[-1], s.encoder)
+                    options.append((s.encoder, unavailable))
             translated = [(value, self.t(title)) for value, title in options]
             combo = self.controls[key]
             previous = [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())]
             if previous != translated or combo.currentData() != current:
                 set_choices(combo, translated, current)
+            if key == "audio" and (index := combo.findData("copy")) >= 0:
+                combo.model().item(index).setEnabled(can_copy)
+            if key == "encoder":
+                for i in range(1, combo.count()):
+                    combo.model().item(i).setEnabled(combo.itemData(i) in choices)
             if key == "codec" and encoders is not None:
                 for i in range(combo.count()):
                     value = combo.itemData(i)
@@ -294,7 +305,7 @@ class Inspector(QWidget):
         for key, enabled in {
             "color_a": s.background in ("color", "gradient"),
             "color_b": s.background == "gradient", "image_path": s.background == "image",
-            "image_name": s.background == "image", "blur": s.background == "blur",
+            "blur": s.background == "blur",
             "brightness": s.background == "blur", "saturation": s.background == "blur",
             "custom_fps": s.fps == "custom", "rate_mode": s.quality == "custom" and s.codec not in PROFILES,
             "crf": s.quality == "custom" and s.rate_mode == "crf" and s.codec not in PROFILES,
@@ -311,7 +322,8 @@ class Inspector(QWidget):
             widget.setText(color_text)
             widget.setStyleSheet(f"background-color: {color_text}; color: {'#141922' if color.lightness() > 150 else '#ffffff'};")
         self.image_name.setText(Path(s.image_path).name if s.image_path else self.t("no_image"))
-        self.controls["hardware"].setEnabled(bool(choices) and s.codec not in PROFILES)
+        self.image_name.setVisible(s.background == "image")
+        self.controls["hardware"].setEnabled(s.hardware or (bool(choices) and s.codec not in PROFILES))
         self.controls["faststart"].setEnabled(s.container == "mp4")
         self.controls["quality"].setEnabled(s.codec not in PROFILES)
         self.encoding_hint.setText(self.t("detecting" if encoders is None else "availability") if not choices else "")
@@ -336,12 +348,14 @@ class Inspector(QWidget):
                 scale = 8192 / max(width, height)
                 width, height = max(2, round_px(width * scale)), max(2, round_px(height * scale))
         else:
-            rw, rh = map(int, ratio.split(":"))
-            width = max(2, self.settings.width // 2 * 2)
-            height = max(2, round_px(width * rh / rw / 2) * 2)
-            if height > 8192:
-                height = 8192
-                width = max(2, round_px(height * rw / rh / 2) * 2)
+            matching = next(((w, h) for w, h in RESOLUTIONS if ratio_text(w, h) == ratio), None)
+            if matching:
+                width, height = matching
+            else:
+                fraction = Fraction(ratio.replace(":", "/"))
+                rw, rh = fraction.numerator * 2, fraction.denominator * 2
+                count = max(1, min(round_px(self.settings.width / rw), 8192 // max(rw, rh)))
+                width, height = rw * count, rh * count
         self.update_settings(ratio=ratio, width=width, height=height)
 
     def set_resolution(self, key):
@@ -417,8 +431,10 @@ class Inspector(QWidget):
 
     def set_container(self, value):
         s = self.settings
+        blocked = s.audio == "pcm" and value == "mp4" or (
+            s.audio == "copy" and self.media and any(track.codec not in COPY_AUDIO[value] for track in self.media.audio))
         self.update_settings(container=value, codec="h264" if value == "mp4" and s.codec in PROFILES else s.codec,
-                             audio="keep" if value == "mp4" and s.audio == "pcm" else s.audio)
+                             audio="keep" if blocked else s.audio)
 
     def set_codec(self, value):
         self.update_settings(codec=value, encoder="auto",

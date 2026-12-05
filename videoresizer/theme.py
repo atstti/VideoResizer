@@ -35,6 +35,7 @@ QPushButton[role="primary"] { background: #3678ed; border: 1px solid #5592ff; co
 QPushButton[role="primary"]:hover { background: #4a89fb; }
 QPushButton[role="primary"]:disabled { color: #a3b8e3; background: #283c63; border-color: #3b5280; }
 QToolButton[role="ghost"], QPushButton[role="ghost"] { background: transparent; border-color: transparent; }
+QToolButton[role="ghost"] { padding: 0; }
 QToolButton[role="ghost"]:hover, QPushButton[role="ghost"]:hover { background: #30394b; }
 QToolButton[role="ghost"]:checked, QPushButton[role="ghost"]:checked { background: #233656; border-color: #3b5a93; }
 QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit {
