@@ -66,7 +66,8 @@ fi
 if $windows; then
     x264_flags+=(--host=x86_64-w64-mingw32)
     x265_flags+=(-DCMAKE_EXE_LINKER_FLAGS=-static)
-    ffmpeg_flags+=(--extra-ldflags=-static --enable-amf --enable-ffnvcodec --enable-libvpl)
+    ffmpeg_flags+=(--extra-ldflags=-static --enable-amf --enable-ffnvcodec --enable-nvenc
+                   --enable-libvpl --enable-d3d11va --enable-dxva2)
 elif [[ "$platform" == Darwin ]]; then
     export MACOSX_DEPLOYMENT_TARGET=13.0
     ffmpeg_flags+=(--enable-videotoolbox --enable-audiotoolbox)
@@ -82,6 +83,10 @@ cmake_install() {
 }
 
 cmake_install zlib "$work/zlib" -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF -DZLIB_BUILD_EXAMPLES=OFF
+if $windows; then
+    # zlib 1.3.2 adds an "s" suffix on Windows, but its pkg-config file still links -lz.
+    mv "$prefix/lib/libzs.a" "$prefix/lib/libz.a"
+fi
 (
     cd "$work/x264"
     ./configure --prefix="$prefix" "${x264_flags[@]}"
