@@ -1,0 +1,270 @@
+"""Integration checks using small, locally synthesized video fixtures."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+from subprocess import PIPE, run
+from tempfile import TemporaryDirectory
+from time import monotonic
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from videoresizer import prefs
+from videoresizer.ffmpeg import Output, Tools, available_encoders, choose_encoder, export_command, output_stem, probe
+from videoresizer.jobs import ExportRunner
+from videoresizer.model import Rect, Settings, native_size, placement
+from videoresizer.theme import apply_theme
+from videoresizer.window import Window
+
+TOOLS = Tools.discover()
+
+
+@unittest.skipUnless(TOOLS, "FFmpeg and FFprobe are required")
+class ConversionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.work = TemporaryDirectory(prefix="videoresizer-test-")
+        cls.addClassCleanup(cls.work.cleanup)
+        cls.root = Path(cls.work.name)
+        cls.orig_preferences_path = prefs.path
+        prefs.path = lambda: cls.root / "config" / "settings.json"
+        cls.addClassCleanup(setattr, prefs, "path", cls.orig_preferences_path)
+        apply_theme(cls.app, cls.root)
+        cls.encoders = available_encoders(TOOLS)
+        cls.path = cls.root / "素材 ファイル.mp4"
+        cls.sample("96x54", "12", cls.path, audio=True)
+        cls.media = probe(TOOLS, cls.path)
+        cls.s = Settings(width=54, height=96)
+
+    @staticmethod
+    def ffmpeg(*args):
+        result = run([TOOLS.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *map(str, args)],
+                     stdout=PIPE, stderr=PIPE, timeout=90)
+        if result.returncode:
+            raise AssertionError(result.stderr.decode("utf-8", errors="replace"))
+        return result.stdout
+
+    @classmethod
+    def sample(cls, size, rate, target, audio=False):
+        sources = ["-f", "lavfi", "-i", f"testsrc2=size={size}:rate={rate}"]
+        if audio:
+            sources += ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-c:a", "aac"]
+        cls.ffmpeg(*sources, "-t", 1, "-threads:v", 2, "-c:v", "libx264", "-pix_fmt", "yuv420p", target)
+
+    def convert(self, name, settings=None, media=None):
+        s = settings or self.s
+        m = media or self.media
+        output = Output(self.root, name, s.container, s)
+        try:
+            encoder = choose_encoder(s, self.encoders)
+            result = run(export_command(TOOLS, m, s, encoder, output.temp, output.backdrop),
+                         stdout=PIPE, stderr=PIPE, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+            return output.publish()
+        finally:
+            output.cleanup()
+
+    def image(self, path):
+        media = probe(TOOLS, path)
+        pixels = self.ffmpeg("-i", path, "-map", "0:v:0", "-frames:v", 1, "-threads:v", 1,
+                             "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        return Image.frombytes("RGB", (media.width, media.height), pixels)
+
+    def assertion_pixel(self, image, position, expected, delta=6):
+        for value, target in zip(image.getpixel(position), expected, strict=True):
+            self.assertAlmostEqual(value, target, delta=delta)
+
+    def test_fit_fill_and_vertical_to_horizontal(self):
+        fit = self.convert("fit")
+        self.assertEqual(placement(self.media, self.s), Rect(0, 33, 54, 30))
+        self.assertion_pixel(self.image(fit), (0, 0), (0, 0, 0))
+        info = probe(TOOLS, fit)
+        self.assertEqual((info.width, info.height, info.audio[0].codec), (54, 96, "aac"))
+        self.assertAlmostEqual(info.duration, self.media.duration, delta=.09)
+        s = replace(self.s, mode="fill")
+        self.assertEqual(placement(self.media, s), Rect(-59, 0, 171, 96))
+        result = self.image(self.convert("fill", s))
+        self.assertTrue(any(max(result.getpixel((x, 0))) > 40 for x in range(54)))
+        landscape = self.convert("landscape", replace(self.s, width=96, height=54), info)
+        self.assertEqual(self.image(landscape).size, (96, 54))
+        self.assertion_pixel(self.image(landscape), (0, 0), (0, 0, 0))
+
+    def test_scale_offset_and_backgrounds(self):
+        for bg, color in (("black", (0, 0, 0)), ("white", (255, 255, 255)), ("color", (50, 98, 168))):
+            s = replace(self.s, zoom_x=200, zoom_y=45, x=9, y=-11, lock_scale=False,
+                        background=bg, color_a="#3262a8")
+            self.assertEqual(placement(self.media, s), Rect(-18, 30, 108, 14))
+            p = self.convert(f"position_{bg}", s)
+            result = self.image(p)
+            self.assertion_pixel(result, (0, 0), color)
+            self.assertTrue(any(max(result.getpixel((x, 32))) > 80 for x in range(54)))
+            shifted = self.convert(f"outside_{bg}", replace(s, x=1000))
+            self.assertion_pixel(self.image(shifted), (27, 48), color)
+
+    def test_gradient_image_and_blur(self):
+        settings = replace(self.s, color_a="#243852", color_b="#407fc2", background="gradient")
+        result = self.image(self.convert("gradient", settings))
+        self.assertion_pixel(result, (0, 2), (36, 56, 82))
+        self.assertion_pixel(result, (0, 93), (64, 127, 194))
+        still = self.root / "背景 image.png"
+        Image.new("RGB", (55, 77), (22, 126, 91)).save(still)
+        settings = replace(settings, background="image", image_path=str(still))
+        self.assertion_pixel(self.image(self.convert("image", settings)), (0, 0), (22, 126, 91))
+        settings = replace(settings, background="blur", saturation=0, brightness=95)
+        blurred = self.image(self.convert("blur", settings))
+        self.assertGreater(blurred.getpixel((20, 0))[0], 18)
+        self.assertAlmostEqual(*blurred.getpixel((20, 0))[:2], delta=4)
+
+    def test_display_matrix_rotation_and_anamorphic(self):
+        rotated = self.root / "90° mobile.mov"
+        self.ffmpeg("-display_rotation", 90, "-i", self.path, "-map", "0:v:0", "-c", "copy", rotated)
+        m = probe(TOOLS, rotated)
+        self.assertEqual(m.rotation, -90)
+        self.assertEqual(native_size(m), (54, 96))
+        rotated_output = self.convert("rotated", media=m)
+        self.assertEqual(probe(TOOLS, rotated_output).rotation, 0)
+        original = self.image(self.path)
+        expected = original.transpose(Image.Transpose.ROTATE_90)
+        self.assertion_pixel(self.image(rotated_output), (9, 15), expected.getpixel((9, 15)), delta=24)
+        anamorphic = self.root / "anamorphic.mp4"
+        self.ffmpeg("-i", self.path, "-an", "-vf", "setsar=3/2", "-c:v", "libx264", anamorphic)
+        m = probe(TOOLS, anamorphic)
+        self.assertEqual(native_size(m), (144, 54))
+        output = self.convert("squared", replace(self.s, width=144, height=54), m)
+        self.assertEqual(probe(TOOLS, output).sar, 1)
+        self.assertEqual(self.image(output).size, (144, 54))
+
+    def test_variable_frame_rate(self):
+        source = self.root / "variable.mp4"
+        self.ffmpeg("-i", self.path, "-an", "-vf", "select=not(eq(mod(n\\,4)\\,1))",
+                    "-fps_mode", "passthrough", "-enc_time_base:v", "filter", "-c:v", "libx264", source)
+        m = probe(TOOLS, source)
+        output = self.convert("variable_out", media=m)
+
+        def times(path):
+            result = run([TOOLS.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
+                          "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(path)],
+                         check=True, stdout=PIPE)
+            return [float(item["best_effort_timestamp_time"]) for item in json.loads(result.stdout)["frames"]]
+
+        self.assertEqual(times(source), times(output))
+        self.assertNotEqual(m.fps, self.media.fps)
+        self.assertFalse(probe(TOOLS, output).audio)
+        converted = self.convert("variable_cfr", replace(self.s, fps="60"), m)
+        self.assertEqual(probe(TOOLS, converted).fps, 60)
+
+    def test_multiple_audio_and_color_tags(self):
+        source = self.root / "multiple.mkv"
+        self.ffmpeg("-i", self.path, "-f", "lavfi", "-i", "sine=frequency=730:duration=1",
+                    "-map", "0:v", "-map", "0:a", "-map", "1:a", "-c:v", "libx264",
+                    "-vf", "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+                    "-c:a:0", "aac", "-c:a:1", "pcm_s16le", source)
+        m = probe(TOOLS, source)
+        self.assertEqual(len(m.audio), 2)
+        out = probe(TOOLS, self.convert("multi_out", media=m))
+        self.assertEqual([track.codec for track in out.audio], ["aac", "aac"])
+        self.assertEqual((out.colorspace, out.primaries, out.transfer), ("bt709", "bt709", "bt709"))
+        self.assertAlmostEqual(out.duration, m.duration, delta=.15)
+        self.assertFalse(probe(TOOLS, self.convert("mute", replace(self.s, audio="mute"), m)).audio)
+
+    def test_4k_and_codecs(self):
+        source = self.root / "4k.mp4"
+        self.ffmpeg("-f", "lavfi", "-i", "color=gray:s=3840x2160:r=8", "-frames:v", 2,
+                    "-threads:v", 2, "-preset", "ultrafast", "-c:v", "libx264", source)
+        m = probe(TOOLS, source)
+        self.assertEqual((m.width, m.height), (3840, 2160))
+        out = self.convert("4k-out", replace(self.s, width=2160, height=3840), m)
+        encoded = probe(TOOLS, out)
+        self.assertEqual((encoded.width, encoded.height), (2160, 3840))
+        if "libx265" in self.encoders:
+            hevc = self.convert("hevc", replace(self.s, codec="hevc", fps="24"))
+            self.assertEqual(probe(TOOLS, hevc).codec, "hevc")
+        if "prores_ks" in self.encoders:
+            for profile in ("proxy", "lt", "prores", "hq"):
+                mov = self.convert(profile, replace(self.s, container="mov", codec=profile, audio="pcm"))
+                info = probe(TOOLS, mov)
+                self.assertEqual((info.codec, info.pixel_format, info.audio[0].codec), ("prores", "yuv422p10le", "pcm_s24le"))
+
+    def test_cancellation_failure_and_collision(self):
+        original = self.path.read_bytes()
+        stem = output_stem(self.media, self.s, "{name}")
+        distinct = self.convert(stem)
+        self.assertEqual(distinct.stem, stem + "_2")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertNotEqual(self.convert(stem), distinct)
+        reports = []
+        runner = ExportRunner(TOOLS)
+        runner.completed.connect(lambda *args: reports.append(args))
+        runner.start(self.media, self.s, self.encoders, self.root, "cancel_me")
+        runner.cancel()
+        self.wait_until(lambda: bool(reports))
+        self.assertEqual(reports.pop()[0], "cancelled")
+        self.assertFalse((self.root / "cancel_me.mp4").exists())
+        runner.tools = Tools(TOOLS.ffprobe, TOOLS.ffprobe)
+        runner.start(self.media, self.s, self.encoders, self.root, "fail_me")
+        self.wait_until(lambda: bool(reports))
+        report = reports.pop()
+        self.assertEqual(report[0], "failed")
+        self.assertTrue(report[2])
+        self.assertFalse((self.root / "fail_me.mp4").exists())
+        self.assertFalse(list(self.root.glob(".videoresizer-*")))
+        with self.assertRaisesRegex(ValueError, "hdr_block"):
+            self.convert("hdr", media=replace(self.media, transfer="smpte2084"))
+        with self.assertRaisesRegex(ValueError, "size_even"):
+            self.convert("odd", replace(self.s, width=53))
+
+    def wait_until(self, predicate, timeout=10):
+        start = monotonic()
+        while not predicate() and monotonic() - start < timeout:
+            QTest.qWait(15)
+        self.assertTrue(predicate(), "Timed out waiting for the Qt operation")
+
+    def test_preview_equivalence_and_ui_export(self):
+        window = Window()
+        window.show()
+        self.addCleanup(window.close)
+        window.add_files([str(self.path)])
+        self.wait_until(lambda: window.media is not None and not window.canvas.frame.isNull())
+        self.wait_until(lambda: window.encoders is not None)
+        window.commit(replace(self.s, rotation=90, flip_h=True, x=6, y=-7, mode="fill", zoom_x=72, zoom_y=72,
+                              background="color", color_a="#3262a8"))
+        window.folder = str(self.root)
+        window.rule = "ui_preview_output"
+        window.refresh_editor()
+        QTest.mouseClick(window.export, Qt.MouseButton.LeftButton)
+        self.wait_until(lambda: window.selected.job_status in ("done", "failed"))
+        self.assertEqual(window.selected.job_status, "done", window.selected.log)
+        qt_image = window.canvas.render_frame()
+        result = self.image(window.selected.result)
+        for pixel in ((1, 0), (12, 3), (8, 10), (15, 25), (20, 34), (43, 90), (0, 90)):
+            self.assertion_pixel(result, pixel, qt_image.pixelColor(*pixel).getRgb()[:3], delta=30)
+        window.playback.step(1)
+        self.wait_until(lambda: window.playback.current > 0)
+        window.playback.toggle()
+        last = window.playback.current
+        self.wait_until(lambda: window.playback.current > last)
+        window.playback.toggle()
+        window.playback.stop_playback()
+        window.playback.seek(500)
+        self.assertEqual(window.playback.current, 500)
+        window.restore(False)
+        self.assertEqual(window.settings, Settings())
+        window.restore(True)
+        self.assertEqual(window.settings.rotation, 90)
+        window.set_language("en")
+        self.assertEqual(window.export.text(), "Export")
+        window.set_individual(True)
+        self.assertEqual(window.selected.settings.rotation, 90)
+
+
+if __name__ == "__main__":
+    unittest.main()

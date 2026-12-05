@@ -1,0 +1,1 @@
+"""VideoResizer desktop editor."""

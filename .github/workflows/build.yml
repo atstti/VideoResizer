@@ -1,0 +1,92 @@
+name: VideoResizer desktop builds
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: 'requirements*.txt'
+      - name: Install FFmpeg for tests
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Run integration tests
+        run: python -m unittest discover -s tests -v
+      - name: Build and start the Windows app
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm VideoResizer.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = Start-Process dist/VideoResizer/VideoResizer.exe -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($app.ExitCode) { exit $app.ExitCode }
+          Copy-Item README.md dist/VideoResizer/
+          Compress-Archive -Path dist/VideoResizer -DestinationPath VideoResizer-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoResizer-Windows-x64
+          path: VideoResizer-Windows-x64.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+          cache: pip
+          cache-dependency-path: 'requirements*.txt'
+      - name: Install FFmpeg for tests
+        run: |
+          test "$(uname -m)" = arm64
+          brew install ffmpeg
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Run integration tests
+        run: python -m unittest discover -s tests -v
+      - name: Build and start the Apple Silicon app
+        run: |
+          python -m PyInstaller --noconfirm VideoResizer.spec
+          file dist/VideoResizer.app/Contents/MacOS/VideoResizer
+          dist/VideoResizer.app/Contents/MacOS/VideoResizer --smoke-test
+          staging="$(mktemp -d)"
+          ditto dist/VideoResizer.app "$staging/VideoResizer.app"
+          cp README.md "$staging/"
+          hdiutil create -volname VideoResizer -srcfolder "$staging" -ov -format UDZO VideoResizer-macOS-arm64.dmg
+          ditto -c -k --sequesterRsrc --keepParent dist/VideoResizer.app VideoResizer-macOS-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoResizer-macOS-arm64
+          path: |
+            VideoResizer-macOS-arm64.dmg
+            VideoResizer-macOS-arm64.zip
+          if-no-files-found: error
