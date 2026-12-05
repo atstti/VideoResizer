@@ -8,7 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from tempfile import mkstemp
 
@@ -22,6 +24,25 @@ HW_SUFFIXES = {
 }
 HW_LABELS = {"videotoolbox": "Apple VideoToolbox", "nvenc": "NVIDIA NVENC",
              "qsv": "Intel Quick Sync", "amf": "AMD AMF"}
+WINDOWS_ENCODERS = frozenset(f"{codec}_{suffix}" for codec in ("h264", "hevc") for suffix in HW_SUFFIXES["win32"])
+
+
+def encoder_label(encoder: str) -> str:
+    return HW_LABELS.get(encoder.rsplit("_", 1)[-1], encoder)
+
+
+@dataclass(frozen=True)
+class EncoderReport:
+    compiled: frozenset[str]
+    available: frozenset[str]
+    errors: dict[str, str]
+
+    def choices(self, codec: str) -> tuple[str, ...]:
+        verified = hw_choices(codec, self.available)
+        if sys.platform != "win32":
+            return verified
+        return (*verified, *(backend for backend in hw_choices(codec, self.compiled) if backend not in verified))
+
 
 
 def process_options() -> dict:
@@ -62,27 +83,62 @@ def probe(tools: Tools, path: Path) -> Media:
     return Media.from_probe(path, json.loads(result.stdout))
 
 
-def available_encoders(tools: Tools) -> frozenset[str]:
+def device_args(encoder: str) -> list[str]:
+    if encoder in ("h264_qsv", "hevc_qsv"):
+        return ["-init_hw_device", "qsv=intel:hw_any,child_device_type=d3d11va"]
+    return []
+
+
+def detect_encoders(tools: Tools) -> EncoderReport:
     result = subprocess.run([tools.ffmpeg, "-hide_banner", "-encoders"], capture_output=True,
-                            text=True, encoding="utf-8", errors="replace", timeout=10, **process_options())
-    found = set(re.findall(r"^ V\S{5}\s+(\w+)", result.stdout, re.MULTILINE))
-    supported = {"libx264", "libx265", "prores_ks"} & found
-    for suffix in HW_SUFFIXES.get(sys.platform, ()):
+                            encoding="utf-8", errors="replace", timeout=10, **process_options())
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "encoder_unavailable")
+    compiled = frozenset(re.findall(r"^ V\S{5}\s+(\w+)", result.stdout, re.MULTILINE))
+    supported = {"libx264", "libx265", "prores_ks"} & compiled
+    suffixes = HW_SUFFIXES.get(sys.platform, ())
+    errors = {}
+
+    def probe_backend(suffix: str) -> list[tuple[str, str]]:
+        results = []
         for codec in ("h264", "hevc"):
             encoder = f"{codec}_{suffix}"
-            if encoder not in found:
+            if encoder not in compiled:
+                results.append((encoder, "encoder_unavailable"))
                 continue
+            fixture = "color=size=128x128:rate=30"
+            options = []
+            if encoder in WINDOWS_ENCODERS:
+                sample = Settings(width=640, height=384, codec=codec, fps="30")
+                fixture = f"testsrc2=size={sample.width}x{sample.height}:rate=30"
+                options = ["-pix_fmt", "nv12", *quality_args(sample, encoder), "-abort_on", "empty_output_stream"]
+            command = [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", *device_args(encoder),
+                       "-f", "lavfi", "-i", fixture, "-frames:v", "3", "-c:v", encoder,
+                       *options, "-f", "null", "-"]
             try:
-                result = subprocess.run(
-                    [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-                     "-i", "color=size=128x128:rate=30", "-frames:v", "3", "-c:v", encoder, "-f", "null", "-"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, **process_options(),
-                )
-                if result.returncode == 0:
-                    supported.add(encoder)
+                checked = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                         encoding="utf-8", errors="replace", timeout=8, **process_options())
+                detail = (checked.stderr.strip()[-4000:] or "hardware_probe_failed") if checked.returncode else ""
             except subprocess.TimeoutExpired:
-                continue
-    return frozenset(supported)
+                detail = "hardware_probe_timeout"
+            except OSError as error:
+                detail = str(error)
+            results.append((encoder, detail))
+        return results
+
+    if suffixes:
+        with ThreadPoolExecutor(max_workers=len(suffixes)) as pool:
+            for results in pool.map(probe_backend, suffixes):
+                for encoder, detail in results:
+                    if detail:
+                        errors[encoder] = detail
+                    else:
+                        supported.add(encoder)
+    return EncoderReport(compiled, frozenset(supported), errors)
+
+
+def available_encoders(tools: Tools) -> frozenset[str]:
+    return detect_encoders(tools).available
 
 
 def hw_choices(codec: str, encoders: frozenset[str]) -> tuple[str, ...]:
@@ -156,7 +212,7 @@ def scaled_clip(rect: Rect, visible: Rect) -> str:
             f"crop={visible.w}:{visible.h}:{visible.x - rect.x}:{visible.y - rect.y}")
 
 
-def filter_graph(media: Media, settings: Settings) -> str:
+def filter_graph(media: Media, settings: Settings, encoder: str) -> str:
     width, height = settings.width, settings.height
     rect = placement(media, settings)
     visible = rect.clip(width, height)
@@ -204,18 +260,29 @@ def filter_graph(media: Media, settings: Settings) -> str:
     rate = f"{settings.custom_fps:g}" if settings.fps == "custom" else FPS[settings.fps]
     fps_filter = f"fps={rate}," if rate else ""
     output_format = "yuv422p10le" if settings.codec in PROFILES else "yuv420p"
+    if encoder in WINDOWS_ENCODERS:
+        output_format = "nv12"
     tags = ":".join(f"{key}={value}" for key, value in color_tags(media).items())
     color = f"setparams=range={range_name}" + (f":{tags}" if tags else "")
     parts.append(f"[mixed]{fps_filter}setsar=1,format={output_format},{color}[out]")
     return ";".join(parts)
 
 
-def quality_args(settings: Settings, encoder: str) -> list[str]:
+def quality_args(settings: Settings, encoder: str, source_fps: float = 30.0) -> list[str]:
     if settings.codec in PROFILES:
         return ["-profile:v", str(PROFILES[settings.codec]), "-vendor", "apl0"]
     crf = {"max": 14, "high": 18, "standard": 23, "light": 29}.get(settings.quality, settings.crf)
     if settings.quality == "custom" and settings.rate_mode == "bitrate":
         return ["-b:v", f"{settings.bitrate}k"]
+    if encoder in WINDOWS_ENCODERS and settings.quality != "custom":
+        rate = source_fps
+        if settings.fps != "source":
+            rate = float(Fraction(FPS.get(settings.fps) or settings.custom_fps))
+        pixels_per_second = settings.width * settings.height * rate
+        kbps = 8000 * pixels_per_second / (1920 * 1080 * 30) * 2 ** ((23 - crf) / 6)
+        if settings.codec == "hevc":
+            kbps *= 0.65
+        return ["-b:v", f"{max(250, min(250_000, round(kbps)))}k"]
     if encoder.startswith("lib"):
         preset = ["-preset", "slow" if settings.quality == "max" else "medium"]
         return [*preset, "-crf", str(crf)]
@@ -235,12 +302,12 @@ def export_command(tools: Tools, media: Media, settings: Settings, encoder: str,
     validate(settings, media)
     command = [tools.ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "warning",
                "-filter_complex_threads", "2", "-progress", "pipe:1", "-nostats",
-               "-copyts", "-start_at_zero", *file_input(media.path, clear_rotation=True)]
+               "-copyts", "-start_at_zero", *device_args(encoder), *file_input(media.path, clear_rotation=True)]
     if backdrop:
         command.extend(file_input(backdrop))
-    command.extend(["-filter_complex", filter_graph(media, settings), "-map", "[out]",
+    command.extend(["-filter_complex", filter_graph(media, settings, encoder), "-map", "[out]",
                     "-map_metadata", "-1", "-map_chapters", "-1",
-                    "-c:v", encoder, *quality_args(settings, encoder), "-fps_mode", "passthrough",
+                    "-c:v", encoder, *quality_args(settings, encoder, float(media.fps or 30)), "-fps_mode", "passthrough",
                     "-enc_time_base:v", "filter",
                     "-color_range", "pc" if full_range(media) else "tv"])
     if settings.codec == "hevc":

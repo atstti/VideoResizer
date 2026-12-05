@@ -4,13 +4,14 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QLineEdit, QScrollArea, QSlider, QTabWidget, QWidget)
 
-from .ffmpeg import HW_LABELS, hw_choices
+from .ffmpeg import EncoderReport, encoder_label, hw_choices
 from .i18n import CODEC_LABELS
 from .model import (BACKGROUNDS, CODECS, COPY_AUDIO, FPS, MODES, PROFILES, RATIOS, RESOLUTIONS, Media,
                     Settings, native_size, placement, ratio_text, round_px)
@@ -23,6 +24,7 @@ class Inspector(QWidget):
     end_gesture = Signal()
     folder_requested = Signal()
     naming_changed = Signal(str)
+    encoder_details_requested = Signal()
 
     def __init__(self, translate, parent=None):
         super().__init__(parent)
@@ -235,6 +237,8 @@ class Inspector(QWidget):
         self.encoding_hint = label("", "dim")
         self.encoding_hint.setWordWrap(True)
         self.row(form, "", self.encoding_hint)
+        self.encoder_details = self.action("encoder_details", lambda: self.encoder_details_requested.emit(), "help", "ghost")
+        self.row(form, "", self.encoder_details)
 
         form = self.group(root, "destination")
         self.folder_name = label("", "dim")
@@ -249,11 +253,11 @@ class Inspector(QWidget):
         self.row(form, "", hint)
         root.addStretch()
 
-    def configure(self, settings: Settings, media: Media | None, encoders: frozenset[str] | None):
+    def configure(self, settings: Settings, media: Media | None, encoders: EncoderReport | None):
         self.settings, self.media, self.encoders = settings, media, encoders
         self.syncing = True
         s = settings
-        choices = hw_choices(s.codec, encoders or frozenset())
+        choices = encoders.choices(s.codec) if encoders else ()
         for key, options in self.combos.items():
             current = getattr(s, key, None)
             if key == "ratio" and media:
@@ -272,10 +276,9 @@ class Inspector(QWidget):
                 if s.container == "mov":
                     options.insert(-1, ("pcm", "PCM 24-bit"))
             if key == "encoder":
-                options = [("auto", "auto"), *((value, HW_LABELS[value.split("_")[-1]]) for value in choices)]
+                options = [("auto", "auto"), *((value, encoder_label(value)) for value in choices)]
                 if s.encoder != "auto" and s.encoder not in choices:
-                    unavailable = HW_LABELS.get(s.encoder.split("_")[-1], s.encoder)
-                    options.append((s.encoder, unavailable))
+                    options.append((s.encoder, encoder_label(s.encoder)))
             translated = [(value, self.t(title)) for value, title in options]
             combo = self.controls[key]
             previous = [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())]
@@ -290,7 +293,7 @@ class Inspector(QWidget):
                 for i in range(combo.count()):
                     value = combo.itemData(i)
                     software = {"h264": "libx264", "hevc": "libx265"}.get(value, "prores_ks")
-                    combo.model().item(i).setEnabled(software in encoders or bool(hw_choices(value, encoders)))
+                    combo.model().item(i).setEnabled(software in encoders.compiled or bool(encoders.choices(value)))
         for key, widget in self.controls.items():
             if key in self.combos or key in ("color_a", "color_b"):
                 continue
@@ -326,8 +329,18 @@ class Inspector(QWidget):
         self.controls["hardware"].setEnabled(s.hardware or (bool(choices) and s.codec not in PROFILES))
         self.controls["faststart"].setEnabled(s.container == "mp4")
         self.controls["quality"].setEnabled(s.codec not in PROFILES)
-        self.encoding_hint.setText(self.t("detecting" if encoders is None else "availability") if not choices else "")
-        self.encoding_hint.setVisible(s.codec not in PROFILES and not choices)
+        hint = ""
+        if not choices:
+            hint = "detecting" if encoders is None else "availability"
+        elif sys.platform == "win32":
+            verified = hw_choices(s.codec, encoders.available)
+            if not verified or (s.hardware and s.encoder != "auto" and s.encoder not in verified):
+                hint = "hardware_try_on_export"
+        if s.codec in PROFILES:
+            hint = "prores_software" if sys.platform == "win32" else ""
+        self.encoding_hint.setText(self.t(hint))
+        self.encoding_hint.setVisible(bool(hint))
+        self.encoder_details.setVisible(sys.platform == "win32" and encoders is not None)
         self.syncing = False
 
     def visibility(self, key, visible):
@@ -437,8 +450,8 @@ class Inspector(QWidget):
                              audio="keep" if blocked else s.audio)
 
     def set_codec(self, value):
-        self.update_settings(codec=value, encoder="auto",
-                             hardware=self.settings.hardware and bool(hw_choices(value, self.encoders or frozenset())))
+        choices = self.encoders.choices(value) if self.encoders else ()
+        self.update_settings(codec=value, encoder="auto", hardware=self.settings.hardware and bool(choices))
 
     def pick_color(self, key):
         result = QColorDialog.getColor(QColor(getattr(self.settings, key)), self, self.t(key))

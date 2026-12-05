@@ -66,6 +66,8 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements-build.txt
       - name: Run integration tests with the bundled FFmpeg
+        env:
+          VIDEORESIZER_TEST_BUNDLED_ENCODERS: '1'
         run: python -m unittest discover -s tests -v
       - name: Package Windows x64
         shell: pwsh
@@ -129,6 +131,8 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements-build.txt
       - name: Run integration tests with the bundled FFmpeg
+        env:
+          VIDEORESIZER_TEST_BUNDLED_ENCODERS: '1'
         run: python -m unittest discover -s tests -v
       - name: Package the Apple Silicon app
         run: |

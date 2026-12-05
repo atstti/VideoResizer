@@ -76,7 +76,7 @@ class ExportRunner(QObject):
     def launch(self, output, command, error: str) -> None:
         self.output = output
         if self.cancelled or not command:
-            self.finish("cancelled" if self.cancelled else "failed", None, error)
+            self.finish("cancelled" if self.cancelled else "failed", None, error, encoder_ran=False)
             return
         process = QProcess(self)
         self.process = process
@@ -124,7 +124,7 @@ class ExportRunner(QObject):
 
     def process_error(self, error: QProcess.ProcessError) -> None:
         if self.process and error == QProcess.ProcessError.FailedToStart:
-            self.finish("failed", None, self.process.errorString())
+            self.finish("failed", None, self.process.errorString(), encoder_ran=False)
 
     def process_finished(self, exit_code: int, status: QProcess.ExitStatus) -> None:
         self.read_log()
@@ -136,11 +136,11 @@ class ExportRunner(QObject):
             try:
                 result = self.output.publish()
             except OSError as error:
-                self.finish("failed", None, str(error))
+                self.finish("failed", None, str(error), encoder_ran=False)
             else:
                 self.finish("done", result, self.log)
 
-    def finish(self, status: str, result: Path | None, log: str) -> None:
+    def finish(self, status: str, result: Path | None, log: str, *, encoder_ran: bool = True) -> None:
         if self.process:
             self.process.deleteLater()
             self.process = None
@@ -151,4 +151,4 @@ class ExportRunner(QObject):
                 log = f"{log}\n{error}"
             self.output = None
         self.active = False
-        self.completed.emit(status, result, log, self.encoder)
+        self.completed.emit(status, result, log, self.encoder if encoder_ran else "")

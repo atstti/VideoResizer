@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 import subprocess
+import sys
 from threading import Thread
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
 
 from . import prefs
 from .canvas import Canvas
-from .ffmpeg import Tools, available_encoders, probe
+from .ffmpeg import EncoderReport, Tools, WINDOWS_ENCODERS, detect_encoders, encoder_label, probe
 from .i18n import TEXT
 from .inspector import Inspector
 from .jobs import ExportRunner, Job
@@ -62,7 +63,9 @@ class Window(QMainWindow):
         self.active_job: Job | None = None
         self.active_settings: Settings | None = None
         self.closing = False
-        self.encoders = None
+        self.encoders: EncoderReport | None = None
+        self.remaining_encoders: tuple[str, ...] = ()
+        self.hardware_errors: list[str] = []
         self.tools = Tools.discover()
         self.bindings = []
         self.setWindowTitle("VideoResizer")
@@ -144,6 +147,7 @@ class Window(QMainWindow):
         self.inspector.end_gesture.connect(self.end_gesture)
         self.inspector.folder_requested.connect(self.choose_folder)
         self.inspector.naming_changed.connect(self.set_rule)
+        self.inspector.encoder_details_requested.connect(self.show_encoder_details)
         inspector_layout.addWidget(self.inspector)
         self.splitter.addWidget(pane)
         self.splitter.setSizes([894, 350])
@@ -400,9 +404,9 @@ class Window(QMainWindow):
 
     def check_encoders(self):
         try:
-            self.encoders_found.emit(available_encoders(self.tools))
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            self.encoders_found.emit(None)
+            self.encoders_found.emit(detect_encoders(self.tools))
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            self.encoders_found.emit(EncoderReport(frozenset(), frozenset(), {"FFmpeg": str(error)}))
 
     def scope(self):
         return id(self.selected) if self.selected and self.selected.settings is not None else 0
@@ -717,11 +721,25 @@ class Window(QMainWindow):
     def show_log(self):
         if not self.selected or not self.selected.log:
             return
+        self.show_text(self.t("log"), self.t(self.selected.log))
+
+    def show_encoder_details(self):
+        if not self.encoders:
+            return
+        lines = []
+        for backend in sorted(WINDOWS_ENCODERS):
+            detail = self.encoders.errors.get(backend, "hardware_probe_ok")
+            lines.append(f"{encoder_label(backend)} ({backend})\n{self.t(detail)}")
+        if error := self.encoders.errors.get("FFmpeg"):
+            lines.insert(0, self.t(error))
+        self.show_text(self.t("encoder_details"), "\n\n".join(lines))
+
+    def show_text(self, title, text):
         dialog = QDialog(self)
-        dialog.setWindowTitle(self.t("log"))
+        dialog.setWindowTitle(title)
         dialog.resize(620, 345)
         layout = column(dialog, 12)
-        view = QPlainTextEdit(self.t(self.selected.log))
+        view = QPlainTextEdit(text)
         view.setReadOnly(True)
         layout.addWidget(view)
         dialog.exec()
@@ -755,10 +773,27 @@ class Window(QMainWindow):
             return
         job, settings = self.pending.pop(0)
         self.active_job, self.active_settings = job, settings
+        self.hardware_errors.clear()
+        self.remaining_encoders = ()
+        if (sys.platform == "win32" and settings.hardware and settings.encoder == "auto" and self.encoders):
+            self.remaining_encoders = self.encoders.choices(settings.codec)
         job.job_status, job.log, job.result = "working", "", None
         self.refresh_queue()
+        self.start_active_export()
+
+    def start_active_export(self):
+        job, settings = self.active_job, self.active_settings
+        if self.remaining_encoders:
+            choice, *remaining = self.remaining_encoders
+            self.remaining_encoders = tuple(remaining)
+            settings = replace(settings, encoder=choice)
+        allowed = None
+        if self.encoders:
+            allowed = self.encoders.compiled if sys.platform == "win32" else self.encoders.available
+            if not allowed and "FFmpeg" in self.encoders.errors:
+                allowed = None
         try:
-            self.runner.start(job.media, settings, self.encoders, self.run_folder or job.media.path.parent, self.run_rule)
+            self.runner.start(job.media, settings, allowed, self.run_folder or job.media.path.parent, self.run_rule)
         except (OSError, ValueError, RuntimeError) as error:
             reason = str(error)
             self.on_export_done("failed", None, reason, "")
@@ -766,7 +801,8 @@ class Window(QMainWindow):
                 self.status.setText(self.t(reason))
 
     def on_export_start(self, destination):
-        self.status.setText(self.t("preparing"))
+        backend = f" · {encoder_label(self.runner.encoder)}" if sys.platform == "win32" else ""
+        self.status.setText(f"{self.t('preparing')}{backend}")
         self.status.setToolTip(destination)
         self.progress.setValue(0)
         self.progress_number.setText("0%")
@@ -779,22 +815,32 @@ class Window(QMainWindow):
         self.progress_number.setText(f"{percent}%")
         name = Path(self.status.toolTip()).name
         remaining = clock(round(eta * 1000)) if eta >= 0 else "—"
-        self.status.setText(f"{self.t('working')} · {name}")
+        backend = f" · {encoder_label(self.runner.encoder)}" if sys.platform == "win32" else ""
+        self.status.setText(f"{self.t('working')}{backend} · {name}")
         self.progress_info.setText(f"{speed or '—'}   {self.t('elapsed')} {clock(round(elapsed * 1000))}   {self.t('remaining')} {remaining}")
 
     def on_export_done(self, status, result, log, encoder):
         job, settings = self.active_job, self.active_settings
+        hardware_failed = status == "failed" and (
+            encoder in WINDOWS_ENCODERS or encoder.endswith("_videotoolbox")
+            or (sys.platform == "win32" and log == "hardware_unavailable"))
+        if job and hardware_failed and not self.closing:
+            if encoder in WINDOWS_ENCODERS:
+                self.hardware_errors.append(f"{encoder_label(encoder)} ({encoder})\n{self.t(log)}")
+                if self.remaining_encoders:
+                    self.start_active_export()
+                    return
+                log = "\n\n".join(self.hardware_errors)
+            if self.offer_cpu_fallback(log):
+                self.pending.insert(0, (job, replace(settings, hardware=False, encoder="auto")))
         if job:
             job.job_status, job.result, job.log = status, result, log
-            is_hardware = encoder.endswith(("_videotoolbox", "_nvenc", "_qsv", "_amf"))
-            if status == "failed" and is_hardware and not self.closing:
-                if QMessageBox.question(self, self.t("failed"), self.t("fallback")) == QMessageBox.StandardButton.Yes:
-                    self.pending.insert(0, (job, replace(settings, hardware=False, encoder="auto")))
         self.active_job, self.active_settings = None, None
         if result:
             self.progress.setValue(100)
             self.progress_number.setText("100%")
-            self.status.setText(f"{self.t(status)} · {result.name}")
+            backend = f" · {encoder_label(encoder)}" if sys.platform == "win32" else ""
+            self.status.setText(f"{self.t(status)}{backend} · {result.name}")
             self.status.setToolTip(str(result))
         else:
             self.progress.setValue(0)
@@ -804,6 +850,14 @@ class Window(QMainWindow):
         self.progress_info.clear()
         self.refresh_queue()
         QTimer.singleShot(0, self.launch_next)
+
+    def offer_cpu_fallback(self, log):
+        dialog = QMessageBox(QMessageBox.Icon.Warning, self.t("failed"), self.t("fallback"),
+                             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        if log:
+            dialog.setDetailedText(self.t(log))
+        return dialog.exec() == QMessageBox.StandardButton.Yes
 
     def cancel_export(self):
         self.pending.clear()

@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
-from subprocess import PIPE, run
+from subprocess import PIPE, CompletedProcess, run
 from tempfile import TemporaryDirectory
 from time import monotonic
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -17,8 +20,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from videoresizer import prefs
-from videoresizer.ffmpeg import Output, Tools, available_encoders, choose_encoder, export_command, output_stem, probe
+from videoresizer import ffmpeg, inspector, prefs
+from videoresizer.ffmpeg import Output, Tools, choose_encoder, detect_encoders, export_command, hw_choices, output_stem, probe
 from videoresizer.jobs import ExportRunner
 from videoresizer.model import Rect, Settings, native_size, placement
 from videoresizer.theme import apply_theme
@@ -39,7 +42,8 @@ class ConversionTests(unittest.TestCase):
         prefs.path = lambda: cls.root / "config" / "settings.json"
         cls.addClassCleanup(setattr, prefs, "path", cls.orig_preferences_path)
         apply_theme(cls.app, cls.root)
-        cls.encoders = available_encoders(TOOLS)
+        cls.encoder_report = detect_encoders(TOOLS)
+        cls.encoders = cls.encoder_report.available
         cls.path = cls.root / "素材 ファイル.mp4"
         cls.sample("96x54", "12", cls.path, audio=True)
         cls.media = probe(TOOLS, cls.path)
@@ -206,6 +210,70 @@ class ConversionTests(unittest.TestCase):
                 mov = self.convert(profile, replace(self.s, container="mov", codec=profile, audio="pcm"))
                 info = probe(TOOLS, mov)
                 self.assertEqual((info.codec, info.pixel_format, info.audio[0].codec), ("prores", "yuv422p10le", "pcm_s24le"))
+
+    def test_windows_probe_and_checkbox_with_nvenc(self):
+        commands = []
+
+        def run_probe(command, **kwargs):
+            commands.append(command)
+            if "-encoders" in command:
+                return CompletedProcess(command, 0, " V....D h264_nvenc\n V....D h264_qsv\n V....D libx264\n", "")
+            encoder = command[command.index("-c:v") + 1]
+            if encoder.endswith("_nvenc"):
+                return CompletedProcess(command, 1, "", "NVIDIA driver must be 551.76 or newer")
+            return CompletedProcess(command, 0, "", "")
+
+        with patch.dict(ffmpeg.HW_SUFFIXES, {sys.platform: ("nvenc", "qsv")}), patch.object(ffmpeg.subprocess, "run", run_probe):
+            report = detect_encoders(TOOLS)
+        self.assertIn("h264_nvenc", report.compiled)
+        self.assertNotIn("h264_nvenc", report.available)
+        self.assertIn("551.76", report.errors["h264_nvenc"])
+        self.assertIn("h264_qsv", report.available)
+        nvenc = next(cmd for cmd in commands if "h264_nvenc" in cmd)
+        self.assertIn("testsrc2=size=640x384:rate=30", nvenc)
+        self.assertIn("nv12", nvenc)
+        self.assertIn("-b:v", nvenc)
+
+        # A failed sample probe must leave a compiled NVENC selectable for a real export.
+        with patch.object(ffmpeg, "sys", SimpleNamespace(platform="win32")), patch.object(inspector, "sys", SimpleNamespace(platform="win32")):
+            editor = inspector.Inspector(lambda key: key)
+            self.addCleanup(editor.close)
+            settings = replace(self.s, hardware=True, encoder="h264_nvenc")
+            editor.configure(settings, self.media, report)
+            self.assertEqual(choose_encoder(settings, report.compiled), "h264_nvenc")
+            self.assertTrue(editor.controls["hardware"].isEnabled())
+            self.assertTrue(editor.controls["encoder"].isEnabled())
+            self.assertEqual(report.choices("h264"), ("h264_qsv", "h264_nvenc"))
+            self.assertIn("hw_any", " ".join(next(cmd for cmd in commands if "h264_qsv" in cmd)))
+
+    def test_windows_hardware_export_arguments(self):
+        settings = replace(self.s, width=1920, height=1080, fps="30")
+        output = self.root / "encoder-args.mp4"
+        nvenc = export_command(TOOLS, self.media, settings, "h264_nvenc", output)
+        software = export_command(TOOLS, self.media, settings, "libx264", output)
+        apple = export_command(TOOLS, self.media, settings, "h264_videotoolbox", output)
+        self.assertIn("format=nv12", nvenc[nvenc.index("-filter_complex") + 1])
+        self.assertIn("-b:v", nvenc)
+        self.assertIn("format=yuv420p", software[software.index("-filter_complex") + 1])
+        self.assertIn("-crf", software)
+        self.assertIn("-q:v", apple)
+        self.assertIn("format=yuv420p", apple[apple.index("-filter_complex") + 1])
+
+    def test_hardware_export_on_available_devices(self):
+        if os.environ.get("VIDEORESIZER_TEST_BUNDLED_ENCODERS") == "1":
+            required = {f"{codec}_{backend}" for codec in ("h264", "hevc")
+                        for backend in ffmpeg.HW_SUFFIXES.get(sys.platform, ())}
+            self.assertLessEqual(required, self.encoder_report.compiled)
+        codecs = {encoder: codec for codec in ("h264", "hevc") for encoder in hw_choices(codec, self.encoders)}
+        if not codecs:
+            details = "; ".join(f"{backend}: {detail}" for backend, detail in self.encoder_report.errors.items())
+            self.skipTest(details or "No usable hardware encoder")
+        for encoder, codec in codecs.items():
+            with self.subTest(encoder=encoder):
+                settings = replace(self.s, width=640, height=384, fps="30", audio="mute",
+                                   hardware=True, codec=codec, encoder=encoder)
+                media = probe(TOOLS, self.convert(encoder, settings))
+                self.assertEqual((media.width, media.height, media.codec), (640, 384, codec))
 
     def test_cancellation_failure_and_collision(self):
         original = self.path.read_bytes()
