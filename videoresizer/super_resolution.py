@@ -8,6 +8,7 @@ from math import ceil
 from pathlib import Path
 from tempfile import TemporaryFile
 from threading import Event, Thread
+from types import SimpleNamespace
 
 import av
 import numpy as np
@@ -70,7 +71,10 @@ class SuperResolution:
 
 
 def enhance_stream(reader, writer, model: SuperResolution, size: tuple[int, int], cancelled: Event, on_frame) -> None:
-    with av.open(reader, format="nut") as source, av.open(writer, "w", format="nut") as target:
+    # Windows pipe objects can report themselves as seekable even though seeking fails.
+    input_pipe = SimpleNamespace(read=reader.read)
+    output_pipe = SimpleNamespace(write=writer.write)
+    with av.open(input_pipe, format="nut") as source, av.open(output_pipe, "w", format="nut") as target:
         original = source.streams.video[0]
         stream = target.add_stream("rawvideo", rate=original.average_rate or 30)
         stream.width, stream.height = size
@@ -125,7 +129,7 @@ def run_export(tools: Tools, media: Media, command: list[str], size: tuple[int, 
             transfer_error = None
             try:
                 enhance_stream(reader.stdout, writer.stdin, model, size, cancelled, on_frame)
-            except (BrokenPipeError, av.FFmpegError) as error:
+            except (OSError, av.FFmpegError) as error:
                 if cancelled.is_set():
                     return 1, ""
                 # PyAV can wrap a closed encoder pipe in an FFmpegError.
