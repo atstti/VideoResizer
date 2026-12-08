@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10141a">
+  <meta name="description" content="スマホで動画の比率と位置を調整し、端末内でMP4に書き出せるVideoResizer。">
+  <title>VideoResizer Web</title>
+  <link rel="manifest" href="./app.webmanifest">
+  <link rel="icon" href="./assets/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./assets/icon-180.png">
+  <link rel="stylesheet" href="./app.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="./"><img src="./assets/icon-192.png" alt="" width="34" height="34"><span>VideoResizer</span><small>Web</small></a>
+      <div class="top-actions">
+        <span class="private-label"><i class="lock-icon" aria-hidden="true"></i>端末内で処理</span>
+        <button class="text-button install" id="install-button" type="button" aria-label="ホーム画面に追加"><i class="install-icon" aria-hidden="true"></i><span>ホーム画面に追加</span></button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="intro">
+      <h1>動画をリサイズ</h1>
+      <p>縦・横・正方形に整えて、MP4で保存。</p>
+    </div>
+    <div class="workspace">
+      <section class="monitor" aria-label="動画プレビュー">
+        <div class="panel-head"><h2>プレビュー</h2><span class="dimensions" id="preview-size">1080 × 1920</span></div>
+        <div class="stage" id="drop-area">
+          <div id="preview-frame" class="preview-frame">
+            <img class="poster" src="./assets/sample.webp" alt="">
+            <div class="empty" id="empty">
+              <i class="crop-icon" aria-hidden="true"></i>
+              <span id="empty-label">動画をドロップ、または選択</span>
+              <button class="primary" id="open-button" type="button">動画を選ぶ</button>
+            </div>
+            <canvas id="preview" tabindex="0" aria-label="動画の位置。ドラッグまたは矢印キーで移動" hidden></canvas>
+          </div>
+          <video id="source" playsinline preload="metadata" hidden></video>
+        </div>
+        <div class="transport">
+          <button class="icon-button play" id="play" type="button" aria-label="再生" disabled></button>
+          <input id="seek" type="range" min="0" max="1" value="0" step="0.01" aria-label="再生位置" disabled>
+          <output class="time" id="time">0:00 / 0:00</output>
+        </div>
+        <div class="media-row">
+          <div class="media-name">
+            <strong id="file-name">動画が選択されていません</strong>
+            <span id="file-meta">MP4 / MOV / WebM</span>
+          </div>
+          <button type="button" class="outline" id="replace-button" hidden>動画を変更</button>
+          <button type="button" class="outline" id="sample-button">サンプルを試す</button>
+          <input type="file" id="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" hidden>
+        </div>
+      </section>
+      <section class="settings" aria-labelledby="settings-title">
+        <div class="panel-head"><h2 id="settings-title">リサイズ設定</h2><button type="button" class="text-button subtle" id="reset">リセット</button></div>
+        <div class="settings-content" id="settings-content">
+          <fieldset>
+            <legend>アスペクト比</legend>
+            <div class="ratios" id="ratios">
+              <label class="ratio"><input type="radio" name="ratio" value="9:16" checked><i class="r-vertical" aria-hidden="true"></i><strong>9:16</strong><span>縦長</span></label>
+              <label class="ratio"><input type="radio" name="ratio" value="16:9"><i class="r-wide" aria-hidden="true"></i><strong>16:9</strong><span>横長</span></label>
+              <label class="ratio"><input type="radio" name="ratio" value="1:1"><i class="r-square" aria-hidden="true"></i><strong>1:1</strong><span>正方形</span></label>
+              <label class="ratio"><input type="radio" name="ratio" value="4:5"><i class="r-feed" aria-hidden="true"></i><strong>4:5</strong><span>縦投稿</span></label>
+            </div>
+          </fieldset>
+          <label class="aligned" for="size"><span>解像度</span><select id="size" class="select"><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select></label>
+          <fieldset>
+            <legend>配置</legend>
+            <div class="segmented">
+              <label><input type="radio" name="fit" value="fit" checked><span>全体を表示</span></label>
+              <label><input type="radio" name="fit" value="fill"><span>画面いっぱい</span></label>
+            </div>
+          </fieldset>
+          <div class="zoom">
+            <div class="aligned"><label for="zoom">拡大率</label><output id="zoom-value" for="zoom">100%</output></div>
+            <input id="zoom" type="range" min="25" max="250" value="100" step="1">
+            <div class="position-line">
+              <span>プレビューをドラッグして移動</span>
+              <button class="text-button subtle" id="center-button" type="button" disabled>中央に戻す</button>
+            </div>
+          </div>
+          <div class="lower-options">
+            <fieldset class="background">
+              <legend>余白の色</legend>
+              <div class="swatches" id="swatches">
+                <label><input type="radio" name="color" value="#000000" checked aria-label="黒"><i style="--swatch:#000000"></i></label>
+                <label><input type="radio" name="color" value="#ffffff" aria-label="白"><i style="--swatch:#ffffff"></i></label>
+                <label><input type="radio" name="color" value="#202b3b" aria-label="ネイビー"><i style="--swatch:#202b3b"></i></label>
+                <label class="custom-color"><input type="color" id="custom-color" value="#429bb9" aria-label="余白の色を選ぶ"><i aria-hidden="true"></i></label>
+              </div>
+            </fieldset>
+            <label class="audio"><input type="checkbox" id="audio" checked><span>音声を残す</span></label>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section class="export-panel" aria-label="MP4の書き出し">
+      <div class="export-copy">
+        <p id="status" role="status" aria-live="polite">動画を選ぶと書き出せます</p>
+        <progress id="progress" max="1" value="0" aria-label="書き出しの進捗" hidden></progress>
+      </div>
+      <div class="export-actions">
+        <button class="outline" id="cancel" type="button" hidden>中止</button>
+        <button class="primary export-button" id="export" type="button" disabled>MP4に書き出す</button>
+        <a class="primary export-button" id="download" hidden>MP4を保存</a>
+        <button class="outline" id="share" type="button" hidden>共有</button>
+      </div>
+    </section>
+    <footer><span>動画ファイルはブラウザ内で処理されます。</span><a href="https://github.com/atstti/VideoResizer">GitHub</a></footer>
+  </main>
+  <dialog id="install-dialog" class="install-dialog">
+    <form method="dialog">
+      <h2>ホーム画面に追加</h2>
+      <p>iPhone・iPadではSafariの共有メニューから「ホーム画面に追加」を選びます。AndroidではChromeのメニューから「ホーム画面に追加」または「アプリをインストール」を選びます。</p>
+      <button class="primary">閉じる</button>
+    </form>
+  </dialog>
+</body>
+</html>
