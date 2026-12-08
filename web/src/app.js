@@ -8,6 +8,8 @@ const frame = byId("preview-frame");
 const filePicker = byId("file");
 const dropArea = byId("drop-area");
 const settingsContent = byId("settings-content");
+const zoom = byId("zoom");
+const zoomReset = byId("zoom-reset");
 const seek = byId("seek");
 const play = byId("play");
 const status = byId("status");
@@ -55,6 +57,11 @@ function formatTime(seconds) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+function syncPlacementActions() {
+  zoomReset.disabled = !!job || settings.zoom === DEFAULT_SETTINGS.zoom;
+  byId("center-button").disabled = !!job || !(settings.x || settings.y);
+}
+
 function syncActions() {
   exportButton.disabled = !media || !!job;
   seek.disabled = !nativePreview || !media?.duration || !!job;
@@ -63,7 +70,7 @@ function syncActions() {
   replaceButton.disabled = !!job;
   byId("open-button").disabled = !!job;
   byId("reset").disabled = !!job;
-  byId("center-button").disabled = !!job || !(settings.x || settings.y);
+  syncPlacementActions();
   for (const control of settingsContent.querySelectorAll("input, select")) control.disabled = !!job;
 }
 
@@ -116,15 +123,15 @@ function settingsChanged(changes, { sizeChanged = false } = {}) {
   if (media) report("書き出せます");
   if (sizeChanged) resizePreview();
   else render();
+  zoom.value = String(settings.zoom);
   byId("zoom-value").textContent = `${settings.zoom}%`;
-  byId("center-button").disabled = !(settings.x || settings.y);
+  syncPlacementActions();
 }
 
 function resetSettings() {
   for (const key of ["ratio", "fit", "color"]) {
     settingsContent.querySelector(`[name="${key}"][value="${DEFAULT_SETTINGS[key]}"]`).checked = true;
   }
-  byId("zoom").value = String(DEFAULT_SETTINGS.zoom);
   byId("size").value = String(DEFAULT_SETTINGS.size);
   byId("audio").checked = DEFAULT_SETTINGS.audio;
   byId("custom-color").closest("label").classList.remove("selected");
@@ -319,7 +326,8 @@ byId("custom-color").addEventListener("input", (e) => {
   e.target.closest("label").classList.add("selected");
   settingsChanged({ color: e.target.value });
 });
-byId("zoom").addEventListener("input", (e) => settingsChanged({ zoom: Number(e.target.value) }));
+zoom.addEventListener("input", () => settingsChanged({ zoom: Number(zoom.value) }));
+zoomReset.addEventListener("click", () => settingsChanged({ zoom: DEFAULT_SETTINGS.zoom }));
 byId("reset").addEventListener("click", () => { source.muted = false; resetSettings(); });
 byId("center-button").addEventListener("click", () => settingsChanged({ x: 0, y: 0 }));
 

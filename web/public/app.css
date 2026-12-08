@@ -261,6 +261,9 @@ legend { margin-bottom: 8px; }
 .segmented span { display: grid; place-items: center; min-height: 37px; text-align: center; font-size: .875rem; color: var(--muted); }
 .segmented input:checked + span { color: #f1f5fa; background: #2d3c4b; border-radius: 6px; }
 .zoom { margin-bottom: -8px; }
+.zoom-controls { display: flex; align-items: center; gap: 10px; }
+.zoom-controls button { min-height: 44px; padding-inline: 9px; font-size: .875rem; }
+.zoom-controls button:disabled { opacity: .55; }
 .position-line { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; color: var(--muted); font-size: .8125rem; }
 .position-line .text-button { white-space: nowrap; }
 .lower-options { display: flex; justify-content: space-between; align-items: end; gap: 8px; padding-top: 13px; border-top: 1px solid var(--line); }

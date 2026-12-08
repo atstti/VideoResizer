@@ -82,6 +82,19 @@ try {
   await page.locator("#ratios .ratio").filter({ hasText: "正方形" }).click();
   await page.locator("#size").selectOption("480");
   await page.locator("#swatches label").nth(1).click();
+  await page.locator("#preview").press("ArrowRight");
+  const zoomReset = page.getByRole("button", { name: "100%に戻す" });
+  assert(await zoomReset.isDisabled());
+  await page.locator("#zoom").fill("163");
+  assert.equal(await page.locator("#zoom-value").textContent(), "163%");
+  await zoomReset.tap();
+  assert.equal(await page.locator("#zoom").inputValue(), "100");
+  assert.equal(await page.locator("#zoom-value").textContent(), "100%");
+  assert(await zoomReset.isDisabled());
+  assert(await page.locator("input[name=ratio][value='1:1']").isChecked());
+  assert.equal(await page.locator("#size").inputValue(), "480");
+  assert(await page.locator("input[name=color][value='#ffffff']").isChecked());
+  assert(await page.locator("#center-button").isEnabled());
   await page.waitForFunction(() => {
     const ctx = document.querySelector("#preview").getContext("2d");
     return document.querySelector("#source").readyState >= 2 && ctx.getImageData(0, 0, 1, 1).data[0] === 255;

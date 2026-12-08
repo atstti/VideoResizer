@@ -78,7 +78,13 @@
             </div>
           </fieldset>
           <div class="zoom">
-            <div class="aligned"><label for="zoom">拡大率</label><output id="zoom-value" for="zoom">100%</output></div>
+            <div class="aligned">
+              <label for="zoom">拡大率</label>
+              <div class="zoom-controls">
+                <output id="zoom-value" for="zoom">100%</output>
+                <button class="outline" id="zoom-reset" type="button" disabled>100%に戻す</button>
+              </div>
+            </div>
             <input id="zoom" type="range" min="25" max="250" value="100" step="1">
             <div class="position-line">
               <span>プレビューをドラッグして移動</span>
@@ -112,7 +118,7 @@
         <button class="outline" id="share" type="button" hidden>共有</button>
       </div>
     </section>
-    <footer><span>Web版 0.1.3 ・ 動画は端末内で処理</span><a href="https://github.com/atstti/VideoResizer">GitHub</a></footer>
+    <footer><span>Web版 0.1.4 ・ 動画は端末内で処理</span><a href="https://github.com/atstti/VideoResizer">GitHub</a></footer>
   </main>
   <dialog id="install-dialog" class="install-dialog">
     <form method="dialog">
