@@ -29,6 +29,7 @@ let ready = false;
 let playback = 0;
 let drag = null;
 let loadToken = 0;
+let restoreTime = null;
 let deferredInstall = null;
 
 function report(message, error = false) {
@@ -113,6 +114,7 @@ function resetSettings() {
 function loadFile(next) {
   if (!next || job) return;
   loadToken++;
+  restoreTime = null;
   sampleButton.disabled = false;
   source.pause();
   if (sourceUrl) URL.revokeObjectURL(sourceUrl);
@@ -140,10 +142,15 @@ function fileReady() {
   byId("empty").hidden = true;
   preview.hidden = false;
   byId("file-meta").textContent = `${source.videoWidth} × ${source.videoHeight} ・ ${formatTime(source.duration)}`;
+  if (restoreTime !== null) {
+    if (restoreTime > 0) source.currentTime = Math.min(restoreTime, source.duration);
+    restoreTime = null;
+  } else {
+    report("書き出せます");
+  }
   syncActions();
   refreshTime();
   render();
-  report("書き出せます");
 }
 
 function fileUnavailable() {
@@ -285,11 +292,17 @@ preview.addEventListener("keydown", (e) => {
 exportButton.addEventListener("click", async () => {
   if (!ready || !file || job) return;
   clearResult();
+  const position = source.currentTime;
   source.pause();
+  // Release the preview decoder before opening another decoder on mobile devices.
+  source.removeAttribute("src");
+  source.load();
+  ready = false;
   job = new AbortController();
   const selection = file;
   const options = { ...settings };
   let lock;
+  let compatibility = false;
   syncActions();
   cancel.hidden = false;
   cancel.disabled = false;
@@ -302,7 +315,12 @@ exportButton.addEventListener("click", async () => {
     const blob = await exportVideo(selection, options, job.signal, (fraction) => {
       if (job.signal.aborted) return;
       progress.value = fraction;
-      report(`${Math.floor(Math.min(fraction, .99) * 100)}% 書き出し中。画面を開いたままにしてください。`);
+      const mode = compatibility ? "互換モードで書き出し中" : "書き出し中";
+      report(`${Math.floor(Math.min(fraction, .99) * 100)}% ${mode}。画面を開いたままにしてください。`);
+    }, () => {
+      compatibility = true;
+      progress.removeAttribute("value");
+      report("端末内の互換モードに切り替えています");
     });
     const name = selection.name.replace(/\.[^.]+$/, "") || "動画";
     const { width, height } = outputSize(options);
@@ -326,6 +344,9 @@ exportButton.addEventListener("click", async () => {
     job = null;
     cancel.hidden = true;
     progress.hidden = true;
+    restoreTime = position;
+    source.src = sourceUrl;
+    source.load();
     syncActions();
   }
 });

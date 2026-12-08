@@ -2,7 +2,7 @@
 
 動画を選び、出力のアスペクト比、解像度、配置と余白を調整してMP4を保存するスマホ向けPWAです。動画ファイルはブラウザ内で処理されます。
 
-アプリはWebCodecsを使い、H.264で動画を書き出します。H.264エンコードに対応するiPhoneのSafari、AndroidやPCのChromeなどが対象です。入力はブラウザとWebCodecsで利用できるコーデックに依存します。音声は互換性のあるAACを引き継ぎ、別形式の音声はブラウザでAACに変換できる場合に保持します。長い動画は書き出し用のメモリを多く消費します。
+アプリはWebCodecsを使い、H.264で動画を書き出します。ブラウザのコーデックで処理に失敗した場合は、FFmpegを使う互換モードで自動的に再試行します。互換モードの初回利用時は約10 MBの変換プログラムを取得します。両方式とも動画は端末内で処理します。音声の保持をオンにすると、互換モードでは最初の音声トラックをAACに変換します。長い動画や高い出力解像度では処理時間や使用メモリが増えます。
 
 ## ビルド
 
@@ -18,4 +18,5 @@ npm run build
 ## サードパーティ
 
 - Mediabunny 1.66.5を使って動画を読み書きします。ライセンスはMPL-2.0で、配布の `MPL-2.0.txt` に収録しています。[対応するソース](https://github.com/Vanilagy/mediabunny/tree/v1.66.5)
+- 互換モードは `@ffmpeg/ffmpeg` 0.12.15（MIT）と単一スレッド版 `@ffmpeg/core` 0.12.10（FFmpeg 5.1.4と依存ライブラリを含むGPL-2.0以降）を使います。ライセンスと対応ソースの取得先は配布の `third-party/FFmpeg-wasm.md` にあります。[対応するソースおよびビルド構成](https://github.com/ffmpegwasm/ffmpeg.wasm/tree/v0.12.10)
 - サンプル動画とポスターにMDNのCC0サンプルを使用しています。[動画](https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4) · [ソース](https://github.com/mdn/interactive-examples/tree/main/live-examples/media/cc0-videos)

@@ -5,7 +5,24 @@ import { outputSize, paint } from "./composition.js";
 
 export class ExportIssue extends Error {}
 
-export async function exportVideo(file, settings, signal, onProgress) {
+export async function exportVideo(file, settings, signal, onProgress, onCompatibility) {
+  try {
+    return await exportNative(file, settings, signal, onProgress);
+  } catch (error) {
+    signal.throwIfAborted();
+    console.warn("Browser encoding failed; retrying with compatibility mode.", error);
+    onCompatibility();
+    try {
+      const { exportSoftware } = await import("./software.js");
+      return await exportSoftware(file, settings, signal, onProgress);
+    } catch (fallbackError) {
+      signal.throwIfAborted();
+      throw new ExportIssue(fallbackError.message || "互換モードでの書き出しに失敗しました。", { cause: fallbackError });
+    }
+  }
+}
+
+async function exportNative(file, settings, signal, onProgress) {
   const { width, height } = outputSize(settings);
   const bitrate = Math.round(6000000 * width * height / (1920 * 1080));
   if (!(await canEncodeVideo("avc", { width, height, bitrate }))) {

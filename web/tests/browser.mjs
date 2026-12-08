@@ -11,6 +11,7 @@ const dist = resolve("dist");
 const types = {
   ".html": "text/html", ".css": "text/css", ".js": "application/javascript",
   ".webmanifest": "application/manifest+json", ".mp4": "video/mp4", ".png": "image/png", ".webp": "image/webp",
+  ".gz": "application/gzip",
 };
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
@@ -76,6 +77,40 @@ try {
   await page.locator("#sample-button").click();
   await page.waitForFunction(() => !document.querySelector("#export").disabled);
   console.log("Mobile layout, H.264/AAC MP4 download, and offline app verified.");
+
+  // Reproduce an encoder/decoder that is reported as supported but fails when used.
+  await context.setOffline(false);
+  await page.addInitScript(() => {
+    VideoDecoder.prototype.decode = () => { throw new DOMException("Simulated Android decoder failure", "OperationError"); };
+  });
+  await page.reload();
+  await page.locator("#file").setInputFiles("public/assets/sample.mp4");
+  await page.waitForFunction(() => !document.querySelector("#export").disabled);
+  await page.locator("#size").selectOption("480");
+  await page.locator("#preview").press("ArrowUp");
+  await page.locator("#swatches label").nth(1).click();
+  const fallbackRequest = page.waitForRequest(req => req.url().endsWith("/ffmpeg-core.wasm.gz"));
+  await page.locator("#export").click();
+  assert.equal((await fallbackRequest).method(), "GET");
+  await page.waitForFunction(() => !document.querySelector("#download").hidden || document.querySelector("#status").classList.contains("error"), null, { timeout: 60000 });
+  assert(await page.locator("#download").isVisible(), await page.locator("#status").textContent());
+  const fallbackDownload = page.waitForEvent("download");
+  await page.locator("#download").click();
+  const fallbackBytes = await readFile(await (await fallbackDownload).path());
+  const fallback = new Input({ formats: ALL_FORMATS, source: new BlobSource(new Blob([fallbackBytes])) });
+  try {
+    const video = await fallback.getPrimaryVideoTrack();
+    const audio = await fallback.getPrimaryAudioTrack();
+    assert(video && audio);
+    assert.equal(await video.getCodec(), "avc");
+    assert.equal(await audio.getCodec(), "aac");
+    assert.equal(await video.getDisplayWidth(), 480);
+    assert.equal(await video.getDisplayHeight(), 854);
+    assert(Math.abs(await fallback.computeDuration() - 5) < .4);
+  } finally {
+    fallback.dispose();
+  }
+  console.log("Compatibility mode recovered a codec runtime failure and saved a vertical H.264/AAC MP4.");
 } finally {
   await browser.close();
   server.close();
