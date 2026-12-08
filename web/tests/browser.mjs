@@ -15,6 +15,10 @@ const types = {
 };
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
+  if (path === "/index.html") {
+    response.writeHead(307, { Location: "/" }).end();
+    return;
+  }
   const file = resolve(dist, "." + (path === "/" ? "/index.html" : path));
   try {
     if (!file.startsWith(dist + sep)) throw new Error("Outside test fixture");
@@ -73,9 +77,11 @@ try {
   await page.reload();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
   await context.setOffline(true);
-  await page.reload();
-  await page.locator("#sample-button").click();
-  await page.waitForFunction(() => !document.querySelector("#export").disabled);
+  const offlinePage = await context.newPage();
+  await offlinePage.goto(url);
+  await offlinePage.locator("#sample-button").click();
+  await offlinePage.waitForFunction(() => !document.querySelector("#export").disabled);
+  await offlinePage.close();
   console.log("Mobile layout, H.264/AAC MP4 download, and offline app verified.");
 
   // Reproduce an encoder/decoder that is reported as supported but fails when used.

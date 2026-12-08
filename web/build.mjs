@@ -38,7 +38,8 @@ const digest = createHash("sha256");
 for (const path of paths) digest.update(path).update(await readFile(join(dist, path)));
 
 const cache = `videoresizer-${digest.digest("hex").slice(0, 16)}`;
-const files = JSON.stringify(paths.map((path) => `./${path}`));
+// Cache the canonical page URL. Hosting can redirect index.html to the directory.
+const files = JSON.stringify(paths.map((path) => path === "index.html" ? "./" : `./${path}`));
 await writeFile(join(dist, "sw.js"), `
 const version = ${JSON.stringify(cache)};
 const files = ${files};
@@ -60,9 +61,9 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || url.origin !== scope.origin ||
       !url.pathname.startsWith(scope.pathname) || request.headers.has("range")) return;
   const route = "." + url.pathname.slice(scope.pathname.length - 1);
-  if (request.mode === "navigate" && (route === "./" || route === "./index.html")) {
+  if (request.mode === "navigate" && (route === "./" || route === "./index.html" || route === "./open")) {
     event.respondWith(caches.open(version).then((cache) =>
-      cache.match("./index.html").then((saved) => saved || fetch(request))));
+      cache.match("./").then((saved) => saved || fetch(scope))));
   } else if (files.includes(route) || route.startsWith("./chunks/") || route.startsWith("./compat/")) {
     event.respondWith((async () => {
       const cache = await caches.open(version);
