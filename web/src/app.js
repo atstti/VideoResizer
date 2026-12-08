@@ -25,7 +25,10 @@ let sourceUrl = "";
 let resultUrl = "";
 let result = null;
 let job = null;
-let ready = false;
+let media = null;
+let nativePreview = false;
+let stillFrame = null;
+let inspection = null;
 let playback = 0;
 let drag = null;
 let loadToken = 0;
@@ -53,9 +56,9 @@ function formatTime(seconds) {
 }
 
 function syncActions() {
-  exportButton.disabled = !ready || !!job;
-  seek.disabled = !ready || !!job;
-  play.disabled = !ready || !!job;
+  exportButton.disabled = !media || !!job;
+  seek.disabled = !nativePreview || !media?.duration || !!job;
+  play.disabled = !nativePreview || !!job;
   filePicker.disabled = !!job;
   replaceButton.disabled = !!job;
   byId("open-button").disabled = !!job;
@@ -65,16 +68,33 @@ function syncActions() {
 }
 
 function refreshTime() {
-  const duration = Number.isFinite(source.duration) ? source.duration : 0;
+  const duration = media?.duration ?? 0;
   seek.max = String(duration || 1);
-  seek.value = String(source.currentTime || 0);
-  byId("time").textContent = `${formatTime(source.currentTime)} / ${formatTime(duration)}`;
+  const position = nativePreview ? source.currentTime : restoreTime ?? 0;
+  seek.value = String(position || 0);
+  byId("time").textContent = `${formatTime(position)} / ${formatTime(duration)}`;
 }
 
 function render() {
-  if (!context || source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !source.videoWidth) return;
-  paint(context, preview.width, preview.height, source.videoWidth, source.videoHeight, settings,
-    (x, y, w, h) => context.drawImage(source, x, y, w, h));
+  if (!context || !media) return;
+  const image = nativePreview && source.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ? source : stillFrame;
+  paint(context, preview.width, preview.height, media.width, media.height, settings,
+    (x, y, w, h) => { if (image) context.drawImage(image, x, y, w, h); });
+}
+
+function rememberFrame() {
+  if (!nativePreview || source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+  const snapshot = document.createElement("canvas");
+  const scale = Math.min(1, 720 / Math.max(source.videoWidth, source.videoHeight));
+  snapshot.width = Math.max(1, Math.round(source.videoWidth * scale));
+  snapshot.height = Math.max(1, Math.round(source.videoHeight * scale));
+  const painter = snapshot.getContext("2d");
+  if (painter) {
+    try { painter.drawImage(source, 0, 0, snapshot.width, snapshot.height); }
+    catch { return; }
+    stillFrame?.close?.();
+    stillFrame = snapshot;
+  }
 }
 
 function resizePreview() {
@@ -93,7 +113,7 @@ function resizePreview() {
 function settingsChanged(changes, { sizeChanged = false } = {}) {
   settings = { ...settings, ...changes };
   clearResult();
-  if (ready) report("書き出せます");
+  if (media) report("書き出せます");
   if (sizeChanged) resizePreview();
   else render();
   byId("zoom-value").textContent = `${settings.zoom}%`;
@@ -114,16 +134,21 @@ function resetSettings() {
 function loadFile(next) {
   if (!next || job) return;
   loadToken++;
+  inspection?.abort();
+  inspection = null;
   restoreTime = null;
   sampleButton.disabled = false;
   source.pause();
   if (sourceUrl) URL.revokeObjectURL(sourceUrl);
-  ready = false;
+  nativePreview = false;
+  media = null;
+  stillFrame?.close?.();
+  stillFrame = null;
   preview.hidden = true;
   byId("empty").hidden = false;
   clearResult();
   file = next;
-  replaceButton.hidden = true;
+  replaceButton.hidden = false;
   sampleButton.hidden = true;
   byId("empty-label").textContent = "動画を読み込み中";
   byId("file-name").textContent = file.name;
@@ -135,44 +160,76 @@ function loadFile(next) {
   syncActions();
 }
 
-function fileReady() {
-  if (!file || source.src !== sourceUrl || !source.videoWidth || !Number.isFinite(source.duration) || source.duration <= 0) return;
-  ready = true;
-  replaceButton.hidden = false;
+function showMedia() {
   byId("empty").hidden = true;
   preview.hidden = false;
-  byId("file-meta").textContent = `${source.videoWidth} × ${source.videoHeight} ・ ${formatTime(source.duration)}`;
-  if (restoreTime !== null) {
-    if (restoreTime > 0) source.currentTime = Math.min(restoreTime, source.duration);
-    restoreTime = null;
-  } else {
-    report("書き出せます");
-  }
+  const mode = nativePreview ? "" : stillFrame ? " ・ 静止画プレビュー" : " ・ プレビューなし";
+  byId("file-meta").textContent = `${media.width} × ${media.height}${media.duration > 0 ? ` ・ ${formatTime(media.duration)}` : ""}${mode}`;
   syncActions();
   refreshTime();
   render();
 }
 
-function fileUnavailable() {
-  if (!file || source.src !== sourceUrl) return;
-  ready = false;
-  file = null;
-  preview.hidden = true;
-  byId("empty").hidden = false;
-  URL.revokeObjectURL(sourceUrl);
-  sourceUrl = "";
-  source.removeAttribute("src");
-  byId("file-name").textContent = "動画が選択されていません";
-  byId("file-meta").textContent = "MP4 / MOV / WebM";
-  byId("empty-label").textContent = "別の動画を選んでください";
-  sampleButton.hidden = false;
-  report("この動画を読み込めませんでした。MP4など、ブラウザで再生できる形式を選んでください。", true);
-  syncActions();
-  refreshTime();
+function fileReady() {
+  if (!file || job || inspection || source.src !== sourceUrl || !source.videoWidth || !source.videoHeight) return;
+  nativePreview = true;
+  media = {
+    width: source.videoWidth, height: source.videoHeight,
+    duration: Number.isFinite(source.duration) ? source.duration : 0,
+  };
+  if (restoreTime !== null) {
+    if (restoreTime > 0 && media.duration) source.currentTime = Math.min(restoreTime, media.duration);
+    restoreTime = null;
+  } else {
+    report("書き出せます");
+  }
+  showMedia();
+}
+
+async function fileUnavailable() {
+  if (!file || job || inspection || source.src !== sourceUrl) return;
+  nativePreview = false;
+  restoreTime = null;
+  if (media) {
+    // A playback error must not discard the original file or overwrite an export result.
+    showMedia();
+    return;
+  }
+
+  const pending = new AbortController();
+  inspection = pending;
+  const selected = file;
+  byId("file-meta").textContent = "互換モードで読み込み中";
+  report("端末内の互換モードで動画を読み込んでいます");
+  try {
+    const { inspectSoftware } = await import("./software.js");
+    const { poster, ...info } = await inspectSoftware(selected, pending.signal);
+    const thumbnail = poster ? await createImageBitmap(poster).catch(() => null) : null;
+    if (inspection !== pending || pending.signal.aborted) {
+      thumbnail?.close();
+      return;
+    }
+    stillFrame = thumbnail;
+    media = info;
+    showMedia();
+    report("互換モードで書き出せます");
+  } catch (error) {
+    if (inspection !== pending || pending.signal.aborted) return;
+    byId("file-meta").textContent = "読み込みエラー";
+    byId("empty-label").textContent = "別の動画を選んでください";
+    sampleButton.hidden = false;
+    report(error.message || "互換モードで動画を読み込めませんでした。", true);
+    console.error(error);
+  } finally {
+    if (inspection === pending) inspection = null;
+  }
 }
 
 source.addEventListener("loadedmetadata", fileReady);
-source.addEventListener("loadeddata", render);
+source.addEventListener("loadeddata", () => {
+  rememberFrame();
+  render();
+});
 source.addEventListener("seeked", render);
 source.addEventListener("timeupdate", refreshTime);
 source.addEventListener("error", fileUnavailable);
@@ -196,10 +253,10 @@ play.addEventListener("click", async () => {
   if (!source.paused) source.pause();
   else {
     try { await source.play(); }
-    catch { report("動画を再生できませんでした。", true); }
+    catch { void fileUnavailable(); }
   }
 });
-seek.addEventListener("input", () => { if (ready) source.currentTime = Number(seek.value); });
+seek.addEventListener("input", () => { if (nativePreview) source.currentTime = Number(seek.value); });
 
 byId("open-button").addEventListener("click", () => filePicker.click());
 replaceButton.addEventListener("click", () => filePicker.click());
@@ -268,7 +325,7 @@ byId("center-button").addEventListener("click", () => settingsChanged({ x: 0, y:
 
 const limitOffset = (value) => Math.max(-2, Math.min(2, value));
 preview.addEventListener("pointerdown", (e) => {
-  if (!ready || job || !e.isPrimary || e.button !== 0) return;
+  if (!media || job || !e.isPrimary || e.button !== 0) return;
   preview.setPointerCapture(e.pointerId);
   drag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, x: settings.x, y: settings.y };
 });
@@ -283,21 +340,25 @@ preview.addEventListener("pointermove", (e) => {
 preview.addEventListener("lostpointercapture", () => { drag = null; });
 preview.addEventListener("keydown", (e) => {
   const vector = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-  if (!vector || !ready || job) return;
+  if (!vector || !media || job) return;
   e.preventDefault();
   const step = e.shiftKey ? .07 : .02;
   settingsChanged({ x: limitOffset(settings.x + vector[0] * step), y: limitOffset(settings.y + vector[1] * step) });
 });
 
 exportButton.addEventListener("click", async () => {
-  if (!ready || !file || job) return;
+  if (!media || !file || job) return;
   clearResult();
+  const resumePreview = nativePreview;
   const position = source.currentTime;
-  source.pause();
-  // Release the preview decoder before opening another decoder on mobile devices.
-  source.removeAttribute("src");
-  source.load();
-  ready = false;
+  if (resumePreview) {
+    rememberFrame();
+    source.pause();
+    nativePreview = false;
+    // Release the preview decoder before opening another decoder on mobile devices.
+    source.removeAttribute("src");
+    source.load();
+  }
   job = new AbortController();
   const selection = file;
   const options = { ...settings };
@@ -312,15 +373,19 @@ exportButton.addEventListener("click", async () => {
   try {
     lock = await navigator.wakeLock?.request("screen").catch(() => null);
     const { exportVideo } = await import("./export.js");
-    const blob = await exportVideo(selection, options, job.signal, (fraction) => {
-      if (job.signal.aborted) return;
-      progress.value = fraction;
-      const mode = compatibility ? "互換モードで書き出し中" : "書き出し中";
-      report(`${Math.floor(Math.min(fraction, .99) * 100)}% ${mode}。画面を開いたままにしてください。`);
-    }, () => {
-      compatibility = true;
-      progress.removeAttribute("value");
-      report("端末内の互換モードに切り替えています");
+    const blob = await exportVideo(selection, options, job.signal, {
+      useCompatibility: !resumePreview,
+      onProgress(fraction) {
+        if (job.signal.aborted) return;
+        progress.value = fraction;
+        const mode = compatibility ? "互換モードで書き出し中" : "書き出し中";
+        report(`${Math.floor(Math.min(fraction, .99) * 100)}% ${mode}。画面を開いたままにしてください。`);
+      },
+      onCompatibility() {
+        compatibility = true;
+        progress.removeAttribute("value");
+        report("端末内の互換モードに切り替えています");
+      },
     });
     const name = selection.name.replace(/\.[^.]+$/, "") || "動画";
     const { width, height } = outputSize(options);
@@ -344,9 +409,13 @@ exportButton.addEventListener("click", async () => {
     job = null;
     cancel.hidden = true;
     progress.hidden = true;
-    restoreTime = position;
-    source.src = sourceUrl;
-    source.load();
+    if (resumePreview) {
+      restoreTime = position;
+      URL.revokeObjectURL(sourceUrl);
+      sourceUrl = URL.createObjectURL(selection);
+      source.src = sourceUrl;
+      source.load();
+    }
     syncActions();
   }
 });

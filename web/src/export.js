@@ -5,20 +5,23 @@ import { outputSize, paint } from "./composition.js";
 
 export class ExportIssue extends Error {}
 
-export async function exportVideo(file, settings, signal, onProgress, onCompatibility) {
-  try {
-    return await exportNative(file, settings, signal, onProgress);
-  } catch (error) {
-    signal.throwIfAborted();
-    console.warn("Browser encoding failed; retrying with compatibility mode.", error);
-    onCompatibility();
+export async function exportVideo(file, settings, signal, { onProgress, onCompatibility, useCompatibility }) {
+  if (!useCompatibility) {
     try {
-      const { exportSoftware } = await import("./software.js");
-      return await exportSoftware(file, settings, signal, onProgress);
-    } catch (fallbackError) {
+      return await exportNative(file, settings, signal, onProgress);
+    } catch (error) {
       signal.throwIfAborted();
-      throw new ExportIssue(fallbackError.message || "互換モードでの書き出しに失敗しました。", { cause: fallbackError });
+      console.warn("Browser encoding failed; retrying with compatibility mode.", error);
     }
+  }
+  signal.throwIfAborted();
+  onCompatibility();
+  try {
+    const { exportSoftware } = await import("./software.js");
+    return await exportSoftware(file, settings, signal, onProgress);
+  } catch (fallbackError) {
+    signal.throwIfAborted();
+    throw new ExportIssue(fallbackError.message || "互換モードでの書き出しに失敗しました。", { cause: fallbackError });
   }
 }
 

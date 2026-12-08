@@ -33,6 +33,39 @@ const server = createServer(async (request, response) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 
+function failPreviewLoads() {
+  const video = document.querySelector("#source");
+  let current = video.src;
+  Object.defineProperty(video, "src", {
+    get: () => current,
+    set(url) {
+      current = url;
+      queueMicrotask(() => video.dispatchEvent(new Event("error")));
+    },
+  });
+}
+
+async function assertMp4(page, width, height) {
+  await page.waitForFunction(() => !document.querySelector("#download").hidden || document.querySelector("#status").classList.contains("error"), null, { timeout: 60000 });
+  assert(await page.locator("#download").isVisible(), await page.locator("#status").textContent());
+  const download = page.waitForEvent("download");
+  await page.locator("#download").click();
+  const bytes = await readFile(await (await download).path());
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(new Blob([bytes])) });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    const audio = await input.getPrimaryAudioTrack();
+    assert(video && audio, "Video and original audio must both be present");
+    assert.equal(await video.getCodec(), "avc");
+    assert.equal(await audio.getCodec(), "aac");
+    assert.equal(await video.getDisplayWidth(), width);
+    assert.equal(await video.getDisplayHeight(), height);
+    assert(Math.abs(await input.computeDuration() - 5) < .4, "Export should retain the clip duration");
+  } finally {
+    input.dispose();
+  }
+}
+
 const browser = await chromium.launch({ channel: "chrome" });
 try {
   const context = await browser.newContext({ ...devices["Pixel 7"], acceptDownloads: true });
@@ -51,27 +84,15 @@ try {
   await page.locator("#swatches label").nth(1).click();
   await page.waitForFunction(() => {
     const ctx = document.querySelector("#preview").getContext("2d");
-    return ctx.getImageData(0, 0, 1, 1).data[0] === 255;
+    return document.querySelector("#source").readyState >= 2 && ctx.getImageData(0, 0, 1, 1).data[0] === 255;
   });
+  // Export succeeded in this case, but Android can fail to reopen its media preview.
+  await page.evaluate(failPreviewLoads);
   await page.locator("#export").click();
-  await page.waitForFunction(() => !document.querySelector("#download").hidden || document.querySelector("#status").classList.contains("error"));
-  assert(await page.locator("#download").isVisible(), await page.locator("#status").textContent());
-  const downloadEvent = page.waitForEvent("download");
-  await page.locator("#download").click();
-  const download = await downloadEvent;
-  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(new Blob([await readFile(await download.path())])) });
-  try {
-    const video = await input.getPrimaryVideoTrack();
-    const audio = await input.getPrimaryAudioTrack();
-    assert(video && audio, "Video and original audio must both be present");
-    assert.equal(await video.getCodec(), "avc");
-    assert.equal(await audio.getCodec(), "aac");
-    assert.equal(await video.getDisplayWidth(), 480);
-    assert.equal(await video.getDisplayHeight(), 480);
-    assert(Math.abs(await input.computeDuration() - 5) < .4, "Export should retain the clip duration");
-  } finally {
-    input.dispose();
-  }
+  await assertMp4(page, 480, 480);
+  await page.getByText(/静止画プレビュー/).waitFor();
+  assert.equal(await page.locator("#file-name").textContent(), "sample.mp4");
+  assert.match(await page.locator("#status").textContent(), /書き出し完了/);
 
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await page.reload();
@@ -98,25 +119,19 @@ try {
   const fallbackRequest = page.waitForRequest(req => req.url().endsWith("/ffmpeg-core.wasm.gz"));
   await page.locator("#export").click();
   assert.equal((await fallbackRequest).method(), "GET");
-  await page.waitForFunction(() => !document.querySelector("#download").hidden || document.querySelector("#status").classList.contains("error"), null, { timeout: 60000 });
-  assert(await page.locator("#download").isVisible(), await page.locator("#status").textContent());
-  const fallbackDownload = page.waitForEvent("download");
-  await page.locator("#download").click();
-  const fallbackBytes = await readFile(await (await fallbackDownload).path());
-  const fallback = new Input({ formats: ALL_FORMATS, source: new BlobSource(new Blob([fallbackBytes])) });
-  try {
-    const video = await fallback.getPrimaryVideoTrack();
-    const audio = await fallback.getPrimaryAudioTrack();
-    assert(video && audio);
-    assert.equal(await video.getCodec(), "avc");
-    assert.equal(await audio.getCodec(), "aac");
-    assert.equal(await video.getDisplayWidth(), 480);
-    assert.equal(await video.getDisplayHeight(), 854);
-    assert(Math.abs(await fallback.computeDuration() - 5) < .4);
-  } finally {
-    fallback.dispose();
-  }
+  await assertMp4(page, 480, 854);
   console.log("Compatibility mode recovered a codec runtime failure and saved a vertical H.264/AAC MP4.");
+
+  await page.reload();
+  await page.evaluate(failPreviewLoads);
+  await page.locator("#file").setInputFiles("public/assets/sample.mp4");
+  await page.getByText(/静止画プレビュー/).waitFor({ timeout: 60000 });
+  assert(await page.locator("#play").isDisabled());
+  await page.locator("#size").selectOption("480");
+  await page.locator("#export").click();
+  await assertMp4(page, 480, 854);
+  assert.match(await page.locator("#status").textContent(), /書き出し完了/);
+  console.log("Initial preview failure retained an editable still and allowed MP4 export.");
 } finally {
   await browser.close();
   server.close();
